@@ -101,9 +101,10 @@ README.md
 
 ## 8. Build order (strictly sequential)
 
-0. Repo, compose (api, worker, postgres), CI skeleton, register a dev GitHub App, tunnel for local webhooks.
+0. Repo, compose (api, worker, postgres), CI skeleton.
 1. Webhook ingest: signature verification, idempotent event store, enqueue job in the same transaction.
 2. Postgres job queue: claim with SKIP LOCKED, retries with backoff, dead-letter, visibility timeout.
+   Before Phase 3: register a dev GitHub App, tunnel for local webhooks.
 3. GitHub client: app JWT, installation tokens (cached), fetch diff, post comments.
 4. Review engine: filter + chunk, LLM adapter, schema-validated findings, comment posting, cost ledger.
 5. Auth + tenant API: GitHub OAuth, sessions, scoped endpoints, SSE.

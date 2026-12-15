@@ -6,3 +6,11 @@
 - Write tests with every feature.
 - Be a strict reviewer: point out weak design, security gaps and missing tests honestly.
 - Never invent API details; if unsure, say so and check the docs.
+
+## How we work
+
+1. One phase at a time. Never start the next phase until I say "Phase N done".
+2. Inside a phase, work in small steps: one file or one concept per step.
+3. Before each step: explain in simple words and give a real-life analogy. After it: explain the code part by part, then ask me ONE question and wait for my answer.
+4. Never create more than one file per step without asking me.
+5. Do not touch the GitHub App or tunnel until I say so.
