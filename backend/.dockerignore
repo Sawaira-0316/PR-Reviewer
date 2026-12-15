@@ -1,0 +1,10 @@
+# Ignore everything, then allow only what the image needs.
+# Safer than a blocklist: a new secret file can never slip in.
+*
+!pyproject.toml
+!uv.lock
+!app
+**/__pycache__
+**/.env*
+**/*.pem
+**/*.key
