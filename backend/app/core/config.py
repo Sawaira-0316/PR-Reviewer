@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +12,9 @@ class Settings(BaseSettings):
 
     # SecretStr prints as ********** so the password cannot be logged by accident.
     database_url: SecretStr
+
+    # Required and long: with an empty or short secret, anyone could forge a webhook signature.
+    github_webhook_secret: SecretStr = Field(min_length=32)
 
     @field_validator("database_url")
     @classmethod
