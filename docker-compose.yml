@@ -26,6 +26,8 @@ services:
 
   postgres:
     image: postgres:17
+    ports:
+      - "127.0.0.1:5433:5432" # this computer only; 5433 because 5432 is often taken by a local Postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
