@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.webhooks import router as webhooks_router
 from app.core.config import get_settings
 
 
@@ -15,6 +16,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AI PR Reviewer", lifespan=lifespan)
+app.include_router(webhooks_router)
 
 
 @app.get("/healthz")
