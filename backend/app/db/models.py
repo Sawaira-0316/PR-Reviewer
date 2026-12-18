@@ -34,6 +34,10 @@ class WebhookEvent(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     # GitHub's tracking number. Unique, so the same delivery can never be stored twice.
     delivery_id: Mapped[str] = mapped_column(unique=True)
+    # SHA-256 of the raw body. GitHub's signature covers the body but not the delivery id,
+    # so a copied message with a new delivery id would pass. The same body twice is a replay.
+    # Empty only for rows saved before this column existed.
+    body_hash: Mapped[str | None] = mapped_column(unique=True)
     event_type: Mapped[str]
     action: Mapped[str | None]
     installation_id: Mapped[int | None] = mapped_column(BigInteger)
