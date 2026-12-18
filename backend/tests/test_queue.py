@@ -1,4 +1,4 @@
-"""Tests for taking jobs from the queue."""
+"""Tests for the job queue: taking jobs, finishing them, and retrying failed ones."""
 
 import asyncio
 from collections import Counter
@@ -6,11 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import create_database_if_missing, test_database_url
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.db.models import Base, Job
-from app.queue.jobs import claim_next, enqueue
+from app.queue.jobs import claim_next, complete, enqueue, fail, retry_delay
 
 
 def hours_from_now(hours: float) -> datetime:
@@ -138,3 +138,134 @@ async def test_a_worker_does_not_wait_for_another_workers_unfinished_claim(commi
         await second.rollback()
         await first.close()
         await second.close()
+
+
+def as_worker(job: Job, worker_id: str) -> Job:
+    """The same job as seen by a worker that is too slow: it lost the job to someone else."""
+    return Job(
+        id=job.id,
+        status=job.status,
+        locked_by=worker_id,
+        attempts=job.attempts,
+        max_attempts=job.max_attempts,
+    )
+
+
+async def make_due(session: AsyncSession, job: Job) -> None:
+    await session.execute(update(Job).where(Job.id == job.id).values(run_at=func.now()))
+    await session.commit()
+
+
+async def test_complete_marks_the_job_done(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+
+    assert await complete(db_session, job) is True
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    assert job.status == "done"
+    assert job.locked_by is None
+    assert job.locked_at is None
+
+
+async def test_complete_only_works_once(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+
+    assert await complete(db_session, job) is True
+    assert await complete(db_session, job) is False
+
+
+async def test_a_worker_that_lost_the_job_cannot_complete_it(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session, "worker-1")
+
+    assert await complete(db_session, as_worker(job, "worker-2")) is False
+    await db_session.refresh(job)
+
+    assert job.status == "running"
+    assert job.locked_by == "worker-1"
+
+
+async def test_a_failed_job_comes_back_later_not_right_away(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+
+    assert await fail(db_session, job, "GitHub was down") is True
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    assert job.status == "queued"
+    assert job.attempts == 1
+    assert job.last_error == "GitHub was down"
+    assert job.locked_by is None
+    assert timedelta(seconds=20) < job.run_at - datetime.now(UTC) < timedelta(seconds=100)
+    assert await claim(db_session, "worker-2") is None
+
+
+async def test_a_worker_that_lost_the_job_cannot_fail_it(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session, "worker-1")
+
+    assert await fail(db_session, as_worker(job, "worker-2"), "too late") is False
+    await db_session.refresh(job)
+
+    assert job.status == "running"
+    assert job.last_error is None
+
+
+async def test_a_job_that_is_already_done_cannot_fail(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+    await complete(db_session, job)
+
+    assert await fail(db_session, job, "too late") is False
+
+
+async def test_a_job_that_always_fails_is_dead_after_its_last_attempt(db_session):
+    await enqueue(db_session, "review", {})
+
+    for attempt in range(1, 6):
+        job = await claim(db_session)
+        assert job is not None
+        assert job.attempts == attempt
+
+        await fail(db_session, job, f"error {attempt}")
+        await db_session.commit()
+        await db_session.refresh(job)
+
+        if attempt < 5:
+            assert job.status == "queued"
+            await make_due(db_session, job)
+
+    assert job.status == "dead"
+    assert job.last_error == "error 5"
+    await make_due(db_session, job)
+    assert await claim(db_session) is None
+
+
+async def test_a_very_long_error_is_cut_short(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+
+    await fail(db_session, job, "x" * 5000)
+    await db_session.refresh(job)
+
+    assert len(job.last_error) == 2000
+
+
+@pytest.mark.parametrize(
+    ("attempts", "shortest", "longest"),
+    [(1, 30, 90), (2, 60, 180), (3, 120, 360), (4, 240, 720), (50, 1800, 5400)],
+    ids=["1st", "2nd", "3rd", "4th", "50th is capped"],
+)
+def test_retry_delay_grows_and_is_capped(attempts, shortest, longest):
+    delays = [retry_delay(attempts).total_seconds() for _ in range(300)]
+
+    assert shortest <= min(delays)
+    assert max(delays) <= longest
+
+
+def test_retry_delay_is_random():
+    assert len({retry_delay(3) for _ in range(50)}) > 1
