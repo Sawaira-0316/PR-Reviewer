@@ -1,16 +1,21 @@
-"""The job queue: adding jobs, taking them, and finishing them."""
+"""The job queue: adding jobs, taking them, finishing them, and rescuing stuck ones."""
 
 import random
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Job
 
 MAX_ERROR_LENGTH = 2000
 MAX_RETRY_SECONDS = 3600
+
+# A working worker says "I am alive" this often. A job is stuck when it has been quiet for
+# STUCK_AFTER, which is several heartbeats, so one late heartbeat does not count as dead.
+HEARTBEAT_EVERY = timedelta(seconds=30)
+STUCK_AFTER = timedelta(minutes=2)
 
 
 async def enqueue(session: AsyncSession, job_type: str, payload: dict[str, Any]) -> Job:
@@ -101,3 +106,35 @@ async def fail(session: AsyncSession, job: Job, error: str) -> bool:
 
     result = await session.execute(update(Job).where(*held_by_its_worker(job)).values(**values))
     return result.rowcount == 1
+
+
+async def heartbeat(session: AsyncSession, job: Job) -> bool:
+    """Say "I am still working on this job". Returns False if the job is no longer this worker's.
+
+    This does not commit.
+    """
+    result = await session.execute(
+        update(Job).where(*held_by_its_worker(job)).values(locked_at=func.now())
+    )
+    return result.rowcount == 1
+
+
+async def release_stuck_jobs(session: AsyncSession, stuck_after: timedelta = STUCK_AFTER) -> int:
+    """Take back running jobs whose worker has gone quiet. Returns how many were taken back.
+
+    A job goes back to the queue, or becomes dead if it has used all its attempts. A job that
+    keeps killing its workers therefore stops after max_attempts instead of looping forever.
+    The job's run_at is already in the past, so it can be taken again straight away.
+    This does not commit.
+    """
+    result = await session.execute(
+        update(Job)
+        .where(Job.status == "running", Job.locked_at < func.now() - stuck_after)
+        .values(
+            status=case((Job.attempts >= Job.max_attempts, "dead"), else_="queued"),
+            last_error="Worker stopped responding",
+            locked_at=None,
+            locked_by=None,
+        )
+    )
+    return result.rowcount
