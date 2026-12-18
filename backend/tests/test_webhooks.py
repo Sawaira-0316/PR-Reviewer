@@ -112,6 +112,32 @@ async def test_same_delivery_twice_is_saved_once(client, db_session):
     assert await saved(db_session) == (1, 1)
 
 
+async def test_replay_with_a_new_delivery_id_is_a_duplicate(client, db_session):
+    """GitHub signs the body, not the delivery id, so a copied message can carry a new id."""
+    assert (await send(client, delivery_id="real-delivery")).json() == {"status": "queued"}
+
+    replay = await send(client, delivery_id="attackers-new-id")
+
+    assert replay.json() == {"status": "duplicate"}
+    assert await saved(db_session) == (1, 1)
+
+
+async def test_same_delivery_id_with_another_body_is_a_duplicate(client, db_session):
+    assert (await send(client, OPENED, delivery_id="same-id")).json() == {"status": "queued"}
+
+    again = await send(client, b'{"action": "synchronize"}', delivery_id="same-id")
+
+    assert again.json() == {"status": "duplicate"}
+    assert await saved(db_session) == (1, 1)
+
+
+async def test_body_hash_is_the_sha256_of_the_raw_body(client, db_session):
+    await send(client)
+
+    stored = await db_session.scalar(select(WebhookEvent.body_hash))
+    assert stored == hashlib.sha256(OPENED).hexdigest()
+
+
 async def test_nul_character_does_not_break_saving(client, db_session):
     response = await send(client, b'{"action": "opened", "title": "a\\u0000b"}')
     assert response.json() == {"status": "queued"}
