@@ -16,6 +16,22 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    env:
+      # A throwaway database that exists only while this job runs. Its password is the one
+      # given to the postgres service below.
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-only-throwaway@localhost:5432/pr_reviewer_test
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only-throwaway
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       # Actions are pinned to a commit, because a tag can be moved to different code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +44,16 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest
+      # Tests that need the database skip themselves when it is missing. A skip would hide
+      # untested code behind a green check, so any skipped test fails this step.
+      - name: Run tests (none may be skipped)
+        shell: bash
+        run: |
+          uv run pytest -rs | tee pytest.log
+          if grep -q '^SKIPPED' pytest.log; then
+            echo "::error::Some tests were skipped. Is the test database reachable?"
+            exit 1
+          fi
 
   build:
     runs-on: ubuntu-latest
