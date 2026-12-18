@@ -1,11 +1,16 @@
-"""The job queue: adding jobs, and taking them."""
+"""The job queue: adding jobs, taking them, and finishing them."""
 
+import random
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Job
+
+MAX_ERROR_LENGTH = 2000
+MAX_RETRY_SECONDS = 3600
 
 
 async def enqueue(session: AsyncSession, job_type: str, payload: dict[str, Any]) -> Job:
@@ -49,3 +54,50 @@ async def claim_next(session: AsyncSession, worker_id: str) -> Job | None:
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+def retry_delay(attempts: int) -> timedelta:
+    """How long to wait before trying again: about 1 minute, then 2, 4, 8, up to an hour.
+
+    The random factor spreads out jobs that failed together, for example when GitHub was
+    down, so they do not all come back in the same second.
+    """
+    seconds = min(60 * 2 ** (attempts - 1), MAX_RETRY_SECONDS)
+    return timedelta(seconds=seconds * random.uniform(0.5, 1.5))  # noqa: S311 (not security)
+
+
+def held_by_its_worker(job: Job):
+    """Only the worker that took a job may finish it, and only while it is still running."""
+    return (Job.id == job.id, Job.status == "running", Job.locked_by == job.locked_by)
+
+
+async def complete(session: AsyncSession, job: Job) -> bool:
+    """Mark a job done. Returns False if the job is no longer this worker's to finish.
+
+    This does not commit.
+    """
+    result = await session.execute(
+        update(Job)
+        .where(*held_by_its_worker(job))
+        .values(status="done", locked_at=None, locked_by=None)
+    )
+    return result.rowcount == 1
+
+
+async def fail(session: AsyncSession, job: Job, error: str) -> bool:
+    """Record a failed attempt: try again later, or give up as dead after the last attempt.
+
+    Returns False if the job is no longer this worker's to finish. This does not commit.
+    """
+    gave_up = job.attempts >= job.max_attempts
+    values: dict[str, Any] = {
+        "status": "dead" if gave_up else "queued",
+        "last_error": error[:MAX_ERROR_LENGTH],
+        "locked_at": None,
+        "locked_by": None,
+    }
+    if not gave_up:
+        values["run_at"] = func.now() + retry_delay(job.attempts)
+
+    result = await session.execute(update(Job).where(*held_by_its_worker(job)).values(**values))
+    return result.rowcount == 1
