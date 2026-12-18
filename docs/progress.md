@@ -6,7 +6,7 @@ A phase is finished only when the developer says "Phase N done".
 | Phase | What it is | Status | Still open |
 |---|---|---|---|
 | 0 | Repo, Docker Compose, CI | Done | - |
-| 1 | Webhook ingest | Code complete | Final live test, then the developer says "Phase 1 done" and the branch is merged |
+| 1 | Webhook ingest | Done | - |
 | 2 | Postgres job queue | Not started | Open decision 3 (slow jobs running twice) |
 | 3 | GitHub client | Not started | Register the GitHub App just before this phase |
 | 4 | Review engine | Not started | Open decision 1 (rerun vs unique rule), open decision 2 (duplicate comments after a crash) |
@@ -32,8 +32,8 @@ A phase is finished only when the developer says "Phase N done".
 - [x] `POST /webhooks/github`, with duplicate protection by delivery id and by body hash
 - [x] Tests for all of the above (43), CI runs them against a real Postgres and fails on skips
 - [x] Script that sends signed fake webhooks to the local app
-- [ ] Final live test on the local Docker app
-- [ ] Developer says "Phase 1 done", then merge into main
+- [x] Final live test on the local Docker app (replay rejected, forged signature rejected)
+- [x] Developer says "Phase 1 done", then merge into main
 
 ## Changes to the plan
 
