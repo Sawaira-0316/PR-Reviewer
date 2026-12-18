@@ -1,4 +1,4 @@
-"""Tests for the job queue: taking jobs, finishing them, and retrying failed ones."""
+"""Tests for the job queue: taking, finishing, retrying and rescuing jobs."""
 
 import asyncio
 from collections import Counter
@@ -6,11 +6,19 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import create_database_if_missing, test_database_url
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.db.models import Base, Job
-from app.queue.jobs import claim_next, complete, enqueue, fail, retry_delay
+from app.queue.jobs import (
+    claim_next,
+    complete,
+    enqueue,
+    fail,
+    heartbeat,
+    release_stuck_jobs,
+    retry_delay,
+)
 
 
 def hours_from_now(hours: float) -> datetime:
@@ -269,3 +277,191 @@ def test_retry_delay_grows_and_is_capped(attempts, shortest, longest):
 
 def test_retry_delay_is_random():
     assert len({retry_delay(3) for _ in range(50)}) > 1
+
+
+async def go_quiet(session: AsyncSession, job: Job, minutes: int = 5) -> None:
+    """Make a running job look as if its worker has said nothing for a while."""
+    await session.execute(
+        update(Job)
+        .where(Job.id == job.id)
+        .values(locked_at=func.now() - timedelta(minutes=minutes))
+    )
+    await session.commit()
+
+
+async def test_a_job_that_is_still_working_is_left_alone(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+
+    assert await release_stuck_jobs(db_session) == 0
+    await db_session.refresh(job)
+
+    assert job.status == "running"
+    assert job.locked_by == "worker-1"
+
+
+async def test_a_quiet_job_goes_back_to_the_queue(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+    await go_quiet(db_session, job)
+
+    assert await release_stuck_jobs(db_session) == 1
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    assert job.status == "queued"
+    assert job.locked_by is None
+    assert job.locked_at is None
+    assert job.last_error == "Worker stopped responding"
+    assert job.attempts == 1
+
+
+async def test_a_released_job_can_be_taken_again_right_away(db_session):
+    await enqueue(db_session, "review", {})
+    first = await claim(db_session, "worker-1")
+    await go_quiet(db_session, first)
+    await release_stuck_jobs(db_session)
+    await db_session.commit()
+
+    second = await claim(db_session, "worker-2")
+
+    assert second is not None
+    assert second.id == first.id
+    assert second.attempts == 2
+    assert second.locked_by == "worker-2"
+
+
+async def test_a_quiet_job_with_no_attempts_left_is_dead(db_session):
+    db_session.add(
+        Job(
+            type="review",
+            payload={},
+            status="running",
+            locked_by="worker-1",
+            locked_at=hours_from_now(-1),
+            attempts=5,
+            max_attempts=5,
+        )
+    )
+    await db_session.commit()
+
+    assert await release_stuck_jobs(db_session) == 1
+    await db_session.commit()
+
+    assert await db_session.scalar(select(Job.status)) == "dead"
+    assert await claim(db_session) is None
+
+
+@pytest.mark.parametrize("status", ["queued", "done", "failed", "dead"])
+async def test_only_running_jobs_are_ever_released(db_session, status):
+    db_session.add(Job(type="review", payload={}, status=status, locked_at=hours_from_now(-9)))
+    await db_session.commit()
+
+    assert await release_stuck_jobs(db_session) == 0
+    assert await db_session.scalar(select(Job.status)) == status
+
+
+async def test_the_time_limit_can_be_changed(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+    await go_quiet(db_session, job, minutes=5)
+
+    assert await release_stuck_jobs(db_session, timedelta(minutes=10)) == 0
+    assert await release_stuck_jobs(db_session, timedelta(minutes=1)) == 1
+
+
+async def test_a_heartbeat_keeps_a_job_alive(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+    await go_quiet(db_session, job)
+    await db_session.refresh(job)
+    before = job.locked_at
+
+    assert await heartbeat(db_session, job) is True
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    assert job.locked_at > before + timedelta(minutes=4)
+    assert await release_stuck_jobs(db_session) == 0
+    assert job.status == "running"
+
+
+async def test_a_worker_that_lost_the_job_cannot_send_a_heartbeat(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session, "worker-1")
+
+    assert await heartbeat(db_session, as_worker(job, "worker-2")) is False
+
+
+async def test_a_finished_job_gets_no_heartbeat(db_session):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+    await complete(db_session, job)
+
+    assert await heartbeat(db_session, job) is False
+
+
+async def test_a_slow_worker_cannot_finish_a_job_that_was_given_to_someone_else(db_session):
+    await enqueue(db_session, "review", {})
+    slow = await claim(db_session, "slow-worker")
+    slow_copy = as_worker(slow, "slow-worker")
+    await go_quiet(db_session, slow)
+    await release_stuck_jobs(db_session)
+    await db_session.commit()
+    new_owner = await claim(db_session, "new-worker")
+
+    assert await complete(db_session, slow_copy) is False
+    assert await fail(db_session, slow_copy, "too late") is False
+    assert await complete(db_session, new_owner) is True
+
+
+async def test_a_slow_worker_finishing_after_its_job_was_taken_back_gets_nothing(db_session):
+    """Its work is wasted and the job will run again. Phase 4 must cope with the repeat."""
+    await enqueue(db_session, "review", {})
+    slow = await claim(db_session, "slow-worker")
+    slow_copy = as_worker(slow, "slow-worker")
+    await go_quiet(db_session, slow)
+    await release_stuck_jobs(db_session)
+    await db_session.commit()
+
+    assert await complete(db_session, slow_copy) is False
+    await db_session.refresh(slow)
+    assert slow.status == "queued"
+
+
+async def test_heartbeat_and_release_at_the_same_moment_never_both_win(committing_engine):
+    outcomes = set()
+    for _ in range(15):
+        async with AsyncSession(committing_engine, expire_on_commit=False) as session:
+            await session.execute(delete(Job))
+            job = Job(
+                type="review",
+                payload={},
+                status="running",
+                locked_by="worker-1",
+                locked_at=hours_from_now(-1),
+            )
+            session.add(job)
+            await session.commit()
+
+        async def beat(job=job):
+            async with AsyncSession(committing_engine) as session:
+                alive = await heartbeat(session, job)
+                await session.commit()
+                return alive
+
+        async def reap():
+            async with AsyncSession(committing_engine) as session:
+                released = await release_stuck_jobs(session)
+                await session.commit()
+                return released
+
+        alive, released = await asyncio.gather(beat(), reap())
+
+        async with AsyncSession(committing_engine) as session:
+            status = await session.scalar(select(Job.status).where(Job.id == job.id))
+        outcomes.add((alive, released, status))
+
+    # Either the heartbeat got there first and the job stays running, or the job was taken
+    # back and the heartbeat is told so. Never both, and never neither.
+    assert outcomes <= {(True, 0, "running"), (False, 1, "queued")}
