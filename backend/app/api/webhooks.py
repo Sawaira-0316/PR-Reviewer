@@ -1,5 +1,6 @@
 """The endpoint GitHub sends webhooks to."""
 
+import hashlib
 import json
 from typing import Annotated
 
@@ -52,5 +53,6 @@ async def github_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(400, "Body must be a JSON object")
 
-    result = await ingest(session, delivery_id, event_type, payload)
+    body_hash = hashlib.sha256(body).hexdigest()
+    result = await ingest(session, delivery_id, body_hash, event_type, payload)
     return {"status": result}

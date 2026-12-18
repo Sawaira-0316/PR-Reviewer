@@ -30,11 +30,16 @@ def without_nul(value: Any) -> Any:
 
 
 async def ingest(
-    session: AsyncSession, delivery_id: str, event_type: str, payload: dict[str, Any]
+    session: AsyncSession,
+    delivery_id: str,
+    body_hash: str,
+    event_type: str,
+    payload: dict[str, Any],
 ) -> IngestResult:
     """Store the event and its job in one transaction.
 
-    The caller must have verified the signature already.
+    The caller must have verified the signature already. A message counts as a duplicate
+    if its delivery id or its body hash was already stored.
     """
     payload = without_nul(payload)
 
@@ -50,18 +55,20 @@ async def ingest(
 
     try:
         # One atomic statement, not "check, then insert": two copies arriving together
-        # would both pass a check.
+        # would both pass a check. With no conflict target, a clash on either unique
+        # column (delivery_id or body_hash) means "seen before".
         event_id = await session.scalar(
             insert(WebhookEvent)
             .values(
                 delivery_id=delivery_id,
+                body_hash=body_hash,
                 event_type=event_type,
                 action=action,
                 installation_id=installation_id,
                 payload=payload,
                 status="received" if needs_review else "ignored",
             )
-            .on_conflict_do_nothing(index_elements=["delivery_id"])
+            .on_conflict_do_nothing()
             .returning(WebhookEvent.id)
         )
         if event_id is None:
