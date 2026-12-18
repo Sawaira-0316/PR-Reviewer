@@ -4,6 +4,7 @@ x-backend: &backend
   build: ./backend
   environment:
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?copy .env.example to .env}:${POSTGRES_PASSWORD:?copy .env.example to .env}@postgres:5432/${POSTGRES_DB:?copy .env.example to .env}
+    GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set it in .env}
   depends_on:
     postgres:
       condition: service_healthy
@@ -25,6 +26,8 @@ services:
 
   postgres:
     image: postgres:17
+    ports:
+      - "127.0.0.1:5433:5432" # this computer only; 5433 because 5432 is often taken by a local Postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}

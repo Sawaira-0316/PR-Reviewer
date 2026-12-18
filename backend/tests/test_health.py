@@ -7,21 +7,22 @@ from app.main import app
 
 
 @pytest.fixture(autouse=True)
-def fresh_settings():
+def fresh_valid_settings(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "fake-webhook-secret-for-tests-only")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
 
 
-def test_healthz_returns_ok(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
+def test_healthz_returns_ok():
     with TestClient(app) as client:
         response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
 
-def test_api_refuses_to_start_without_settings(monkeypatch):
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    with pytest.raises(ValidationError), TestClient(app):
+def test_api_refuses_to_start_without_webhook_secret(monkeypatch):
+    monkeypatch.delenv("GITHUB_WEBHOOK_SECRET")
+    with pytest.raises(ValidationError, match="github_webhook_secret"), TestClient(app):
         pass
