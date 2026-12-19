@@ -132,11 +132,11 @@ Known weak spots in this blueprint. Not fixed yet; each must be decided before t
 |---|---|---|---|
 | 1 | Rerun vs unique rule | `reviews` is unique on (repository_id, pr_number, head_sha), so `POST /reviews/{id}/rerun` cannot store a second review of the same commit. | Phase 4 (the `reviews` table is created there; Phase 1 does not create it) |
 | 2 | Duplicate comments after a crash | If the worker posts comments to GitHub and crashes before saving that fact, the retry posts them again. The unique rule alone does not prevent this. | Phase 4 (comment posting) |
-| 3 | Slow jobs running twice | The visibility timeout releases any job locked too long, including one that is slow but still running, so two workers can process it at once. | Phase 2 (job queue) |
 | 4 | Admin role and payload leakage | `/admin` endpoints exist but the data model has no admin role. Without one, webhook payloads could be exposed across tenants. | Phase 5 (auth and tenant API) |
 
 ### Resolved
 
 | # | Weak spot | How it was resolved |
 |---|---|---|
+| 3 | Slow jobs running twice | A slow but healthy worker looks the same as a dead one, so a plain timeout would give its job to a second worker. Phase 2 uses three layers: a working worker sends a heartbeat every 30 seconds, a job is only taken back after 2 quiet minutes, and `complete`, `fail` and `heartbeat` only work for the worker that took the job (compared on `locked_by`). A job whose worker died is taken back and run again, and a slow worker that finishes too late changes nothing. This does not stop the work itself from running twice, which Phase 4 must handle (open decision 2). Covered by tests, including a heartbeat racing the release. |
 | 5 | Replay with a new delivery id | GitHub signs the body but not the `X-GitHub-Delivery` header, so a copied message could carry a new id and pass the delivery-id check. Phase 1 stores a SHA-256 of the raw body in `webhook_events.body_hash` (unique), and the same body twice is a duplicate. Covered by tests. Rows saved before the column existed have no hash. |
