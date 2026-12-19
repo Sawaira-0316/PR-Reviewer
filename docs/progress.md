@@ -93,3 +93,6 @@ Weak spots seen during Phase 2 and left alone on purpose.
 - Real GitHub webhooks have not been seen yet. The reader of the payload (`app/services/github_events.py`) assumes `repository.full_name`, `number`, `installation.id` and `pull_request.head.sha`. If the live test shows otherwise, fix it there.
 - Review comments use `line` and `side`, not the older diff `position`. Phase 4 must check that a line is part of the diff, or GitHub answers 422.
 - Posting reviews quickly can trigger GitHub's secondary rate limit, so Phase 4 should post one review per job.
+- `list_pull_request_files` keeps every file's patch in memory (up to 3000 files). That is fine while the review only counts them. Phase 4 should skip or cut very large patches before sending anything to the AI.
+- `GITHUB_POST_TEST_COMMENT=true` makes the bot comment on every pull request of every repository the App is installed on. Keep the App installed on one test repository only, and switch the flag off after the live test. Phase 4 removes it.
+- The private key is mounted by Docker Compose as a file the non-root `appuser` must be able to read. If the worker log says `PermissionError`, that is why; it has not been tried on a real key yet.

@@ -113,6 +113,7 @@ Push another commit to the branch to see a second review (event `synchronize`).
 | Delivery shows 500 | The database is behind the code. Run `uv run --directory backend python scripts/migrate.py upgrade head` |
 | Delivery shows a connection error | The tunnel stopped or got a new address. Update the Webhook URL in the App settings |
 | `github_app_not_usable` in the worker log | The key file path is wrong or the file is not the App's private key |
+| `github_app_not_usable` with `PermissionError` | The worker runs as a normal user and cannot read the key file. Check the file's permissions and that the path in `.env` is the host path |
 | `HTTP 401` or `Bad credentials` from GitHub | Wrong Client ID, or the key does not belong to this App |
 | `HTTP 404` on the installation token | The App is not installed on the account or repository |
 | `Resource not accessible by integration` | Pull requests permission is missing. After changing a permission, GitHub asks the account owner to accept it on the installation page |
