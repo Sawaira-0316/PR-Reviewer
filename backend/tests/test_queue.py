@@ -465,3 +465,39 @@ async def test_heartbeat_and_release_at_the_same_moment_never_both_win(committin
     # Either the heartbeat got there first and the job stays running, or the job was taken
     # back and the heartbeat is told so. Never both, and never neither.
     assert outcomes <= {(True, 0, "running"), (False, 1, "queued")}
+
+
+@pytest.mark.parametrize(
+    ("asked", "shortest", "longest"),
+    [
+        (timedelta(seconds=120), 100, 140),
+        (timedelta(seconds=0), 0.5, 5),  # never "right now"
+        (timedelta(hours=10), 3500, 3700),  # never more than an hour
+    ],
+    ids=["as asked", "at least a second", "at most an hour"],
+)
+async def test_a_failed_job_waits_as_long_as_it_was_told_to(db_session, asked, shortest, longest):
+    await enqueue(db_session, "review", {})
+    job = await claim(db_session)
+
+    assert await fail(db_session, job, "GitHub said slow down", retry_after=asked) is True
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    wait = (job.run_at - datetime.now(UTC)).total_seconds()
+    assert job.status == "queued"
+    assert shortest <= wait <= longest
+
+
+async def test_a_job_on_its_last_attempt_is_dead_even_if_told_to_wait(db_session):
+    db_session.add(
+        Job(type="review", payload={}, status="running", locked_by="worker-1", attempts=5)
+    )
+    await db_session.commit()
+    job = await db_session.scalar(select(Job))
+
+    assert await fail(db_session, job, "slow down", retry_after=timedelta(seconds=30)) is True
+    await db_session.commit()
+    await db_session.refresh(job)
+
+    assert job.status == "dead"

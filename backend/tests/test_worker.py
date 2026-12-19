@@ -15,6 +15,7 @@ from structlog.testing import capture_logs
 from app.core.config import get_settings
 from app.db.models import Base, Job
 from app.db.session import get_engine
+from app.services.github_client import GitHubRateLimited
 from app.workers import handlers
 from app.workers import main as worker
 
@@ -332,3 +333,25 @@ async def test_a_job_taken_away_while_running_is_not_marked_done(queue_db, monke
     job = await get_job(queue_db, job_id)
     assert job.status == "running"
     assert job.locked_by == "someone-else"
+
+
+async def test_a_job_that_github_rate_limited_waits_as_long_as_github_said(queue_db, monkeypatch):
+    async def handler_that_is_rate_limited(job):
+        raise GitHubRateLimited("GitHub asked us to slow down", retry_after=300)
+
+    monkeypatch.setattr(worker, "get_handler", lambda job_type: handler_that_is_rate_limited)
+    job_id = await add_job(queue_db)
+
+    async def waiting() -> bool:
+        job = await get_job(queue_db, job_id)
+        return job.status == "queued" and job.last_error is not None
+
+    with capture_logs() as logs:
+        async with running_worker():
+            assert await wait_until(waiting)
+
+    job = await get_job(queue_db, job_id)
+    wait = (job.run_at - datetime.now(UTC)).total_seconds()
+    assert 250 < wait < 350  # about 300 seconds, not our usual 30 to 90
+    assert job.last_error.startswith("GitHubRateLimited:")
+    assert "job_rate_limited" in [entry["event"] for entry in logs]

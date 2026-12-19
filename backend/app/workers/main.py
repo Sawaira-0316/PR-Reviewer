@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 import socket
+from datetime import timedelta
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,7 @@ from app.queue.jobs import (
     heartbeat,
     release_stuck_jobs,
 )
+from app.services.github_client import GitHubRateLimited
 from app.workers.handlers import get_handler
 
 log = structlog.get_logger()
@@ -60,16 +62,25 @@ async def run_job(job: Job) -> None:
     """Run one job, then mark it done or failed."""
     heartbeats = asyncio.create_task(keep_alive(job))
     error = None
+    retry_after = None
     try:
         await get_handler(job.type)(job)
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
-        log.exception("job_failed", job_id=job.id, attempt=job.attempts)
+        if isinstance(exc, GitHubRateLimited):
+            # GitHub said how long to wait, so wait that long instead of our usual delay.
+            retry_after = timedelta(seconds=exc.retry_after)
+            log.warning("job_rate_limited", job_id=job.id, retry_after=exc.retry_after)
+        else:
+            log.exception("job_failed", job_id=job.id, attempt=job.attempts)
     finally:
         heartbeats.cancel()
 
     async with new_session() as session:
-        still_ours = await (complete(session, job) if error is None else fail(session, job, error))
+        if error is None:
+            still_ours = await complete(session, job)
+        else:
+            still_ours = await fail(session, job, error, retry_after=retry_after)
         await session.commit()
     if not still_ours:
         log.warning("job_lost_before_finishing", job_id=job.id)
