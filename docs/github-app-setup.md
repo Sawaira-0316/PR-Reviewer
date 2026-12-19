@@ -1,62 +1,125 @@
-# Dev GitHub App and tunnel setup
+# GitHub App and tunnel setup (Phase 3)
 
-Status: **not done yet.** Checked against the GitHub and Cloudflare docs on 2026-12-15.
+Checked against the GitHub docs on 2026-12-20. GitHub's pages may word things a little
+differently when you read them; the permissions and event names below are the ones that matter.
 
-The webhook endpoint is built in Phase 1. Until then, GitHub's deliveries will show a 404. That is expected.
+Only the owner of the GitHub account can do these steps. They create an identity (the App) and a
+secret (its private key), so they are never done by the assistant.
 
-## 1. Start a tunnel
+**Three values must stay secret: the private key file, the webhook secret, and the contents of
+`.env`. Never paste them into a chat, an issue or a commit.**
 
-GitHub cannot reach your laptop directly. A tunnel gives it a public URL that forwards to your computer.
+## 1. Start the project
 
-1. Install `cloudflared`.
-2. Start the project with `docker compose up`.
-3. In a second terminal, run `cloudflared tunnel --url http://localhost:8000` and copy the URL it prints.
+```powershell
+docker compose up --build -d --wait
+```
 
-Good to know:
+The API must answer at http://localhost:8000/healthz.
 
-- Anyone with the URL can reach your local API. Stop the tunnel when you are not using it.
-- The URL changes every time you create a tunnel. Update the App's webhook URL each time.
-- Quick tunnels do not support Server-Sent Events. This matters only if the Phase 5 live stream is tested through one.
+## 2. Start a tunnel
 
-## 2. Register the App
+GitHub cannot reach `localhost`. A tunnel gives your API a public address.
+
+```powershell
+cloudflared tunnel --url http://localhost:8000
+```
+
+Copy the address that ends in `.trycloudflare.com`. Quick tunnels get a new address every time
+they start, have no uptime guarantee, and do not support Server-Sent Events. Anyone who knows the
+address can reach your API while the tunnel runs, so stop it with Ctrl+C when you are done.
+
+## 3. Register the GitHub App
 
 On GitHub: profile picture > Settings > Developer settings > GitHub Apps > New GitHub App.
 
 | Field | Value |
 |---|---|
 | GitHub App name | Anything unique on GitHub, 34 characters at most |
-| Homepage URL | Your repo URL |
+| Homepage URL | The URL of this repository |
+| Callback URL, Setup URL | Leave empty |
+| Request user authorization (OAuth) during installation | Off |
 | Webhook > Active | On |
-| Webhook URL | `<tunnel URL>/webhooks/github` |
-| Webhook secret | A long random value (see below) |
+| Webhook URL | `<tunnel address>/webhooks/github` |
+| Webhook secret | The value of `GITHUB_WEBHOOK_SECRET` from your `.env` |
 | SSL verification | Enabled |
-| Repository permissions | Pull requests: Read & write. Grant nothing else yourself. |
+| Repository permissions > Pull requests | Read and write |
+| Every other permission | No access (GitHub adds read-only Metadata itself) |
 | Subscribe to events | Pull request |
-| Where can it be installed? | Only on this account |
+| Where can this GitHub App be installed? | Only on this account |
 
-Leave the other fields at their defaults. Login fields are set up in Phase 5.
+Click **Create GitHub App**. On the App's settings page, copy the **Client ID**. It looks like
+`Iv23...`. It is not a secret.
 
-Generate the webhook secret with:
+Why these permissions: reading a pull request's files needs Pull requests: read, and writing a
+review needs Pull requests: write. The `pull_request` event needs at least read access to Pull
+requests.
 
-```powershell
-python -c "import secrets; print(secrets.token_hex(32))"
+## 4. Create the private key
+
+On the App's settings page, find the private keys section and click **Generate a private key**.
+GitHub downloads a `.pem` file and keeps only the public half, so this is the only copy.
+
+Move it somewhere **outside this repository**, for example `E:\secrets\pr-reviewer-app.pem`.
+(`.gitignore` already ignores `*.pem`, but do not rely on that.)
+
+## 5. Install the App on one test repository
+
+On the App's settings page, click **Install App**, choose your account, select
+**Only select repositories**, and pick a repository you do not mind testing in.
+
+## 6. Tell the project about the App
+
+Edit `.env` (it is not in git). Use forward slashes in the path:
+
+```
+GITHUB_APP_CLIENT_ID=Iv23...
+GITHUB_PRIVATE_KEY_FILE=E:/secrets/pr-reviewer-app.pem
+GITHUB_POST_TEST_COMMENT=true
 ```
 
-## 3. Generate the private key
+Then restart so the worker picks it up:
 
-Next to the App, click **Edit**, then generate a private key. GitHub downloads a `.pem` file and keeps only
-the public half, so store it safely. Keep it **outside this repo**.
+```powershell
+docker compose up --build -d --wait
+docker compose logs --tail 20 worker
+```
 
-## 4. Install it
+The worker log must show `worker_started` and must not show `github_app_not_usable`. If it does,
+the log says why (file not found, or not a usable key).
 
-Install the App on one test repository only.
+## 7. Try it
 
-## Secret rules
+1. On the test repository, open a pull request (any small change on a new branch).
+2. On the App's settings page open **Advanced** and look at **Recent Deliveries**. The first
+   delivery is a `ping`, then `pull_request`. Both should show a green tick (HTTP 200).
+3. Watch the worker:
 
-- Never commit the webhook secret or private key, and never paste them into a chat or an issue.
-- If one leaks, replace it on GitHub straight away. Deleting the commit is not enough.
+   ```powershell
+   docker compose logs -f worker
+   ```
 
-## To confirm in Phase 3
+   You should see `review_started`, `pull_request_files_read` (with the number of files),
+   `test_comment_posted`, `review_finished` and `job_done`.
+4. On the pull request page, the bot's review comment appears.
 
-Posting the summary as an ordinary PR comment uses the issues API, which may need another permission.
-Check the docs then, and do not grant it in advance.
+Push another commit to the branch to see a second review (event `synchronize`).
+
+## When something is wrong
+
+| What you see | Likely cause |
+|---|---|
+| Delivery shows 401 | The webhook secret in GitHub differs from `GITHUB_WEBHOOK_SECRET` in `.env` |
+| Delivery shows 500 | The database is behind the code. Run `uv run --directory backend python scripts/migrate.py upgrade head` |
+| Delivery shows a connection error | The tunnel stopped or got a new address. Update the Webhook URL in the App settings |
+| `github_app_not_usable` in the worker log | The key file path is wrong or the file is not the App's private key |
+| `HTTP 401` or `Bad credentials` from GitHub | Wrong Client ID, or the key does not belong to this App |
+| `HTTP 404` on the installation token | The App is not installed on the account or repository |
+| `Resource not accessible by integration` | Pull requests permission is missing. After changing a permission, GitHub asks the account owner to accept it on the installation page |
+| `job_rate_limited` | GitHub asked the bot to slow down. The job waits as long as GitHub said |
+| `review_skipped` ... `no GitHub App is set up` | `GITHUB_APP_CLIENT_ID` or the key file is empty in `.env` |
+
+## Switching the test comment off
+
+Set `GITHUB_POST_TEST_COMMENT=false` (or remove the line) and restart. The bot then only reads
+the pull request's files and logs what it found. The real review comments arrive in Phase 4.
