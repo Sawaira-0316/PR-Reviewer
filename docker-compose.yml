@@ -5,6 +5,10 @@ x-backend: &backend
   environment:
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?copy .env.example to .env}:${POSTGRES_PASSWORD:?copy .env.example to .env}@postgres:5432/${POSTGRES_DB:?copy .env.example to .env}
     GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set it in .env}
+    # Optional: the GitHub App. The key file is only mounted into the worker, see `secrets`.
+    GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+    GITHUB_PRIVATE_KEY_PATH: ${GITHUB_PRIVATE_KEY_FILE:+/run/secrets/github_app_key}
+    GITHUB_POST_TEST_COMMENT: ${GITHUB_POST_TEST_COMMENT:-false}
   depends_on:
     postgres:
       condition: service_healthy
@@ -23,6 +27,8 @@ services:
   worker:
     <<: *backend
     command: ["python", "-m", "app.workers.main"]
+    secrets:
+      - github_app_key
 
   postgres:
     image: postgres:17
@@ -42,3 +48,10 @@ services:
 
 volumes:
   postgres_data:
+
+secrets:
+  # Path of the App's private key on this computer, set in .env. It is mounted read-only at
+  # /run/secrets/github_app_key and never copied into the image. Without a key, an empty
+  # placeholder file is mounted and the worker does not use GitHub.
+  github_app_key:
+    file: ${GITHUB_PRIVATE_KEY_FILE:-./deploy/no-private-key}

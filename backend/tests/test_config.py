@@ -54,3 +54,41 @@ def test_secrets_are_hidden_when_settings_are_printed():
     printed = repr(Settings())
     assert "s3cret-pw" not in printed
     assert VALID_SECRET not in printed
+
+
+def test_github_app_is_not_configured_by_default():
+    settings = Settings()
+
+    assert settings.github_app_client_id is None
+    assert settings.github_private_key_path is None
+    assert settings.github_app_configured is False
+    assert settings.github_post_test_comment is False
+
+
+def test_github_app_settings_are_read_when_both_are_given(monkeypatch):
+    monkeypatch.setenv("GITHUB_APP_CLIENT_ID", "Iv23fake")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "/run/secrets/github_app_key")
+    monkeypatch.setenv("GITHUB_POST_TEST_COMMENT", "true")
+
+    settings = Settings()
+
+    assert settings.github_app_client_id == "Iv23fake"
+    assert str(settings.github_private_key_path).endswith("github_app_key")
+    assert settings.github_app_configured is True
+    assert settings.github_post_test_comment is True
+
+
+@pytest.mark.parametrize("name", ["GITHUB_APP_CLIENT_ID", "GITHUB_PRIVATE_KEY_PATH"])
+def test_one_github_app_setting_without_the_other_is_refused(monkeypatch, name):
+    monkeypatch.setenv(name, "something")
+
+    with pytest.raises(ValidationError, match="must be set together"):
+        Settings()
+
+
+def test_empty_github_app_settings_count_as_not_set(monkeypatch):
+    # This is what docker compose passes for a setting that is left empty.
+    monkeypatch.setenv("GITHUB_APP_CLIENT_ID", "")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "")
+
+    assert Settings().github_app_configured is False

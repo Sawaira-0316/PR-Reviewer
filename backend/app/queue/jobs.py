@@ -89,9 +89,13 @@ async def complete(session: AsyncSession, job: Job) -> bool:
     return result.rowcount == 1
 
 
-async def fail(session: AsyncSession, job: Job, error: str) -> bool:
+async def fail(
+    session: AsyncSession, job: Job, error: str, *, retry_after: timedelta | None = None
+) -> bool:
     """Record a failed attempt: try again later, or give up as dead after the last attempt.
 
+    The wait before the next try grows with each attempt, unless the caller knows better, for
+    example when GitHub says how long to wait (`retry_after`, kept between 1 second and an hour).
     Returns False if the job is no longer this worker's to finish. This does not commit.
     """
     gave_up = job.attempts >= job.max_attempts
@@ -102,7 +106,11 @@ async def fail(session: AsyncSession, job: Job, error: str) -> bool:
         "locked_by": None,
     }
     if not gave_up:
-        values["run_at"] = func.now() + retry_delay(job.attempts)
+        if retry_after is None:
+            wait = retry_delay(job.attempts)
+        else:
+            wait = min(max(retry_after, timedelta(seconds=1)), timedelta(seconds=MAX_RETRY_SECONDS))
+        values["run_at"] = func.now() + wait
 
     result = await session.execute(update(Job).where(*held_by_its_worker(job)).values(**values))
     return result.rowcount == 1

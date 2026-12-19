@@ -7,7 +7,9 @@ dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "fastapi>=0.168.1",
+    "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
+    "pyjwt[crypto]>=2.15.1",
     "sqlalchemy[asyncio]>=2.1.10",
     "structlog>=26.1.0",
     "uvicorn>=0.57.0",
@@ -38,7 +40,6 @@ select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.7",
