@@ -20,8 +20,9 @@ from app.queue.jobs import (
     heartbeat,
     release_stuck_jobs,
 )
+from app.services.github_auth import GitHubError
 from app.services.github_client import GitHubRateLimited
-from app.workers.handlers import get_handler
+from app.workers.handlers import get_handler, github_login
 
 log = structlog.get_logger()
 
@@ -126,7 +127,13 @@ async def run(stop: asyncio.Event, worker_id: str | None = None) -> None:
 
 
 async def main() -> None:
-    get_settings()
+    settings = get_settings()
+    if settings.github_app_configured:
+        try:
+            github_login()  # check the private key now, not when the first job needs it
+        except GitHubError as error:
+            log.error("github_app_not_usable", reason=str(error))
+            raise SystemExit(1) from None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     # SIGTERM is what `docker stop` sends; SIGINT is Ctrl+C.
