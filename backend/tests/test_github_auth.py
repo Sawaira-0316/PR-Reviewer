@@ -262,3 +262,51 @@ def test_printing_the_login_object_never_shows_the_key(keys):
     assert "PRIVATE KEY" not in repr(auth)
     assert "PRIVATE KEY" not in str(auth)
     assert CLIENT_ID in repr(auth)
+
+
+def test_a_key_in_the_format_github_hands_out_works(tmp_path):
+    """GitHub's downloaded .pem is PKCS#1: it starts with BEGIN RSA PRIVATE KEY."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_file = tmp_path / "github-style.pem"
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    assert key_file.read_text(encoding="ascii").startswith("-----BEGIN RSA PRIVATE KEY-----")
+
+    token = GitHubAppAuth.from_key_file(CLIENT_ID, key_file).app_jwt()
+
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    assert jwt.decode(token, public, algorithms=["RS256"])["iss"] == CLIENT_ID
+
+
+def test_a_key_file_with_windows_line_endings_works(tmp_path):
+    """A .pem that was opened and saved on Windows has CRLF line endings."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    key_file = tmp_path / "windows.pem"
+    key_file.write_bytes(pem.replace(b"\n", b"\r\n"))
+
+    assert GitHubAppAuth.from_key_file(CLIENT_ID, key_file).app_jwt()
+
+
+def test_a_key_file_saved_by_notepad_with_a_bom_works(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    key_file = tmp_path / "notepad.pem"
+    key_file.write_bytes(b"\xef\xbb\xbf" + pem)  # the three bytes of a UTF-8 BOM
+
+    assert GitHubAppAuth.from_key_file(CLIENT_ID, key_file).app_jwt()

@@ -68,7 +68,7 @@ class GitHubAppAuth:
     def from_key_file(cls, client_id: str, key_file: Path, **options) -> "GitHubAppAuth":
         """Read the private key and check it works now, so a mistake stops the worker at start."""
         try:
-            key = key_file.read_text(encoding="ascii")
+            key = key_file.read_text(encoding="utf-8-sig")  # tolerates the BOM Notepad can add
         except (OSError, UnicodeDecodeError) as error:
             raise GitHubError(
                 f"Cannot read the private key file {key_file}: {error.__class__.__name__}"
