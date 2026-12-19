@@ -7,7 +7,7 @@ A phase is finished only when the developer says "Phase N done".
 |---|---|---|---|
 | 0 | Repo, Docker Compose, CI | Done | - |
 | 1 | Webhook ingest | Done | - |
-| 2 | Postgres job queue | Code complete | The developer says "Phase 2 done", then the branch is merged |
+| 2 | Postgres job queue | Done | - |
 | 3 | GitHub client | Not started | Register the GitHub App just before this phase |
 | 4 | Review engine | Not started | Open decisions 1 and 2, and a job can run twice (see "Notes for later phases") |
 | 5 | Auth and tenant API | Not started | Open decision 4, and viewing and retrying dead jobs |
@@ -45,7 +45,7 @@ A phase is finished only when the developer says "Phase N done".
 - [x] Worker loop: takes and runs jobs, sends heartbeats, rescues stuck jobs, survives database errors, finishes its job before stopping
 - [x] Tests for all of the above (99 in total, 56 new), each rule checked by breaking the code and watching a test fail
 - [x] Live test on the local Docker app (a job run from a webhook, a failing job retried later, a killed worker's job taken over)
-- [ ] Developer says "Phase 2 done", then merge into main
+- [x] Developer says "Phase 2 done", then merge into main
 
 ## Changes to the plan
 
