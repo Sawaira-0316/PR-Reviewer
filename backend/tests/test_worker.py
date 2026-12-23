@@ -15,8 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from app.core.config import get_settings
-from app.db.models import Base, Job, WebhookEvent
+from app.db.models import Base, Job, Review, WebhookEvent
 from app.db.session import get_engine
+from app.llm.anthropic_provider import AnthropicReviewer
+from app.llm.base import (
+    FoundProblem,
+    LlmError,
+    LlmRateLimited,
+    ProviderResult,
+    ReviewOutput,
+)
 from app.services.github_client import GitHubClient, GitHubRateLimited
 from app.workers import handlers
 from app.workers import main as worker
@@ -384,8 +392,20 @@ class FakeGitHub:
             files
             if files is not None
             else [
-                {"filename": "a.py", "status": "modified", "additions": 5, "deletions": 2},
-                {"filename": "b.py", "status": "added", "additions": 10, "deletions": 0},
+                {
+                    "filename": "a.py",
+                    "status": "modified",
+                    "additions": 5,
+                    "deletions": 2,
+                    "patch": "@@ -1,2 +1,3 @@\n import os\n+import evil\n x = 1",
+                },
+                {
+                    "filename": "b.py",
+                    "status": "added",
+                    "additions": 10,
+                    "deletions": 0,
+                    "patch": "@@ -0,0 +1,2 @@\n+a = 1\n+b = 2",
+                },
             ]
         )
         self.files_status = files_status
@@ -402,6 +422,8 @@ class FakeGitHub:
                     self.files_status, headers=self.headers, json={"message": "nope"}
                 )
             return httpx.Response(200, json=self.files)
+        if request.method == "GET":  # the list of reviews already on the pull request
+            return httpx.Response(200, json=[])
         if self.review_status != 200:
             return httpx.Response(self.review_status, json={"message": "nope"})
         return httpx.Response(200, json={"id": 99})
@@ -471,37 +493,170 @@ async def run_review_job(engine, payload: dict, expect: str = "done") -> Job:
     return await get_job(engine, job_id)
 
 
-async def test_the_review_reads_the_files_of_the_pull_request(queue_db, fake_github):
+class FakeModel:
+    """A model that reports one problem on line 2 of a.py."""
+
+    def __init__(self, *, error: Exception | None = None):
+        self.error = error
+        self.calls = []
+
+    async def review(self, files):
+        self.calls.append(files)
+        if self.error:
+            raise self.error
+        return ProviderResult(
+            ReviewOutput(
+                summary="Adds an import.",
+                findings=[
+                    FoundProblem(
+                        file_path="a.py",
+                        line=2,
+                        severity="high",
+                        category="security",
+                        message="Do not import evil.",
+                    )
+                ],
+            ),
+            500,
+            100,
+            "claude-haiku-5-5",
+        )
+
+
+@pytest.fixture
+def fake_model(monkeypatch):
+    """Make the handler use a FakeModel instead of the real one. Call it to change the model."""
+    model = FakeModel()
+
+    def install(replacement=None):
+        nonlocal model
+        model = replacement if replacement is not None else model
+        monkeypatch.setattr(handlers, "make_provider", lambda: model)
+        return model
+
+    install()
+    return install
+
+
+async def test_the_review_job_reviews_the_pull_request_and_posts_it(
+    queue_db, fake_github, fake_model
+):
     github = fake_github(FakeGitHub())
+    model = fake_model()
 
     with capture_logs() as logs:
         await run_review_job(queue_db, pull_request_event())
 
-    request = github.requests[0]
-    assert request.url.path == "/repos/octo/repo/pulls/7/files"
-    assert github.auth.installation_ids == [4242]  # the installation named in the event
-    assert github.posted_reviews() == []  # nothing is posted unless the test comment is on
-    read = next(entry for entry in logs if entry["event"] == "pull_request_files_read")
-    assert (read["repo"], read["number"], read["files"]) == ("octo/repo", 7, 2)
-    assert (read["additions"], read["deletions"]) == (15, 2)
+    assert github.requests[0].url.path == "/repos/octo/repo/pulls/7/files"
+    assert github.auth.installation_ids == [4242] * len(github.requests)  # from the event
+    (posted,) = github.posted_reviews()
+    assert posted.url.path == "/repos/octo/repo/pulls/7/reviews"
+    body = json.loads(posted.content)
+    assert body["event"] == "COMMENT"
+    assert body["commit_id"] == "abc1234def5678"
+    assert [(c["path"], c["line"]) for c in body["comments"]] == [("a.py", 2)]
+    assert len(model.calls) == 1
+    async with AsyncSession(queue_db) as session:
+        review = await session.scalar(select(Review))
+    assert (review.repo, review.pr_number, review.status) == ("octo/repo", 7, "done")
+    assert review.github_review_id == 99 and review.event_id is not None
+    result = next(entry for entry in logs if entry["event"] == "review_result")
+    assert result["status"] == "done"
 
 
-async def test_the_test_comment_is_posted_only_when_it_is_switched_on(
+async def test_a_job_that_runs_twice_posts_one_review(queue_db, fake_github, fake_model):
+    github = fake_github(FakeGitHub())
+    model = fake_model()
+    event_id = await add_event(queue_db, pull_request_event())
+
+    for _ in range(2):
+        job_id = await add_job(queue_db, payload={"event_id": event_id})
+        async with running_worker():
+            assert await wait_until(has_status(queue_db, job_id, "done"))
+
+    assert len(github.posted_reviews()) == 1
+    assert len(model.calls) == 1
+
+
+async def test_without_an_anthropic_key_the_review_is_skipped_before_calling_anyone(
     queue_db, fake_github, monkeypatch
 ):
     github = fake_github(FakeGitHub())
-    monkeypatch.setenv("GITHUB_POST_TEST_COMMENT", "true")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    with capture_logs() as logs:
+        job = await run_review_job(queue_db, pull_request_event())
+
+    assert job.status == "done"
+    assert github.requests == []
+    skipped = next(entry for entry in logs if entry["event"] == "review_skipped")
+    assert skipped["reason"] == "no Anthropic key is set"
+
+
+async def test_a_rate_limited_model_brings_the_job_back_when_the_provider_said(
+    queue_db, fake_github, fake_model
+):
+    fake_github(FakeGitHub())
+    fake_model(FakeModel(error=LlmRateLimited("slow down", 120)))
+
+    job = await run_review_job(queue_db, pull_request_event(), expect="failed")
+
+    assert job.status == "queued"
+    assert 90 < (job.run_at - datetime.now(UTC)).total_seconds() < 150
+    assert job.last_error.startswith("LlmRateLimited:")
+
+
+async def test_a_failed_model_call_is_retried_later_and_posts_nothing(
+    queue_db, fake_github, fake_model
+):
+    github = fake_github(FakeGitHub())
+    fake_model(FakeModel(error=LlmError("overloaded")))
+
+    job = await run_review_job(queue_db, pull_request_event(), expect="failed")
+
+    assert job.status == "queued" and job.attempts == 1
+    assert "overloaded" in job.last_error
+    assert github.posted_reviews() == []
+
+
+async def test_the_review_job_passes_the_limits_from_the_settings_to_the_engine(
+    queue_db, fake_github, fake_model, monkeypatch
+):
+    fake_github(FakeGitHub())
+    monkeypatch.setenv("REVIEW_MAX_FINDINGS", "3")
+    monkeypatch.setenv("REVIEW_MIN_SEVERITY", "high")
     get_settings.cache_clear()
+    seen = []
+    real = handlers.review_pull_request
+
+    async def spy(*args, **kwargs):
+        seen.append(kwargs["limits"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(handlers, "review_pull_request", spy)
 
     await run_review_job(queue_db, pull_request_event())
 
-    (review,) = github.posted_reviews()
-    assert review.url.path == "/repos/octo/repo/pulls/7/reviews"
-    assert github.auth.installation_ids == [4242, 4242]  # one for the files, one for the review
-    body = json.loads(review.content)
-    assert body["commit_id"] == "abc1234def5678"
-    assert body["event"] == "COMMENT"
-    assert "2 changed file(s)" in body["body"]
+    assert (seen[0].max_findings, seen[0].min_severity) == (3, "high")
+
+
+def test_the_real_model_is_used_when_a_key_is_set_and_its_limits_come_from_the_settings(
+    monkeypatch,
+):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/none")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "fake-webhook-secret-for-tests-only")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    get_settings.cache_clear()
+    assert handlers.make_provider() is None
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake-key-for-tests")
+    monkeypatch.setenv("REVIEW_MODEL", "claude-sonnet-5-6")
+    monkeypatch.setenv("REVIEW_MAX_FINDINGS", "4")
+    get_settings.cache_clear()
+    assert isinstance(handlers.make_provider(), AnthropicReviewer)
+    assert handlers.make_provider()._model == "claude-sonnet-5-6"
+    assert handlers.engine_limits().max_findings == 4
+    get_settings.cache_clear()
 
 
 async def test_an_event_without_pull_request_details_is_skipped_without_calling_github(
@@ -541,7 +696,7 @@ async def test_a_job_for_an_event_that_does_not_exist_fails(queue_db, fake_githu
     assert (await get_job(queue_db, job_id)).last_error.startswith("LookupError")
 
 
-async def test_a_github_error_fails_the_job_so_it_is_tried_again(queue_db, fake_github):
+async def test_a_github_error_fails_the_job_so_it_is_tried_again(queue_db, fake_github, fake_model):
     fake_github(FakeGitHub(files_status=500))
 
     job = await run_review_job(queue_db, pull_request_event(), expect="failed")
@@ -552,7 +707,9 @@ async def test_a_github_error_fails_the_job_so_it_is_tried_again(queue_db, fake_
     assert "HTTP 500" in job.last_error
 
 
-async def test_a_job_rate_limited_by_github_comes_back_when_github_said(queue_db, fake_github):
+async def test_a_job_rate_limited_by_github_comes_back_when_github_said(
+    queue_db, fake_github, fake_model
+):
     fake_github(FakeGitHub(files_status=403, headers={"retry-after": "90"}))
 
     job = await run_review_job(queue_db, pull_request_event(), expect="failed")

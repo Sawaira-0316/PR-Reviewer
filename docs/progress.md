@@ -8,8 +8,8 @@ A phase is finished only when the developer says "Phase N done".
 | 0 | Repo, Docker Compose, CI | Done | - |
 | 1 | Webhook ingest | Done | - |
 | 2 | Postgres job queue | Done | - |
-| 3 | GitHub client | Code complete | Live test: needs the GitHub App and private key from the account owner (see docs/github-app-setup.md), then "Phase 3 done" |
-| 4 | Review engine | Not started | Open decisions 1 and 2, and a job can run twice (see "Notes for later phases") |
+| 3 | GitHub client | Done, merged. Live test with real GitHub still open | The App is registered and has a private key, but is not installed on a repository yet. Live test (docs/github-app-setup.md) is combined with Phase 4's |
+| 4 | Review engine | Code complete, not merged | Live test with a real model and a real pull request (needs an Anthropic key), then "Phase 4 done" |
 | 5 | Auth and tenant API | Not started | Open decision 4, and viewing and retrying dead jobs |
 | 6 | Frontend pages | Not started | - |
 | 7 | Quality: more tests, eval set, load test | Not started | - |
@@ -61,6 +61,21 @@ A phase is finished only when the developer says "Phase N done".
 - [ ] Live test: a real pull request produces a webhook, the worker reads its files and posts the test comment
 - [ ] Developer says "Phase 3 done", then merge into main
 
+## Phase 4 checklist
+
+- [x] `reviews` and `findings` tables and migration (unique per repo, pull request and commit)
+- [x] Diff handling: skip lock files, generated code and deleted files; work out which lines can take a comment; group files into size-limited chunks
+- [x] Model adapter behind an interface (`app/llm/`): Claude through the official SDK, answer forced into a JSON schema and checked again with Pydantic; refusals, cut-off answers and rate limits are told apart
+- [x] Prompt: the code is declared data, wrapped in per-request random markers, with line numbers counted for the model
+- [x] Findings are checked: unknown files dropped, lines outside the diff kept only as text, duplicates and weak findings removed, capped, mentions and marker look-alikes neutralised
+- [x] One review per commit, posted once: two stages, hidden marker, and GitHub's review id saved at once (open decision 2)
+- [x] Re-run decision (open decision 1): see the blueprint's section 11
+- [x] Cost ledger: tokens, model and dollars per review (price table in `app/services/cost.py`)
+- [x] Per pull request budget: at most `REVIEW_MAX_CHUNKS` model calls of `REVIEW_MAX_CHUNK_CHARS` characters
+- [x] Tests (offline): fake GitHub, fake model, real Postgres; each rule checked by breaking the code
+- [ ] Live test: a real pull request, a real model call, a review on the pull request (needs `ANTHROPIC_API_KEY`; costs a few cents)
+- [ ] Developer says "Phase 4 done", then merge into main
+
 ## Changes to the plan
 
 - GitHub App registration and the tunnel move from Phase 0 to just before Phase 3.
@@ -70,7 +85,11 @@ A phase is finished only when the developer says "Phase N done".
 - Phase 1 added `webhook_events.body_hash` (not in the blueprint's data model) to close a replay gap. See the blueprint's section 11.
 - Rows saved before `body_hash` existed have none. Only local test rows are affected.
 - Phase 2 needed no new tables or migrations.
-- The stand-in review in `app/workers/handlers.py` has two demo switches (`seconds`, `fail`) that Phase 4 removes.
+- The stand-in review in `app/workers/handlers.py` has two demo switches (`seconds`, `fail`). Phase 4 kept them, because the queue tests use them to make a job slow or failing. Only we write job payloads.
+- Phase 4 removed `GITHUB_POST_TEST_COMMENT`: the real review replaces the test comment.
+- Phase 4 keys a review by repository name and installation id instead of a `repository_id` link, because the `repositories` and `installations` tables belong to Phase 5. Phase 5 adds the link.
+- The per-installation monthly cost cap needs the `installations` table, so it moves to Phase 5. Phase 4 has the per-pull-request budget only.
+- Phase 3's live test was not run on its own; it is combined with Phase 4's (one real pull request tests both).
 
 ## Notes for later phases
 
@@ -78,8 +97,8 @@ Weak spots seen during Phase 2 and left alone on purpose.
 
 | # | Note | For |
 |---|---|---|
-| 1 | A job can run twice. If a worker finishes just as the job is taken back, its work is wasted and the job runs again. Only one worker can mark a job done, but the work itself can happen twice. | Phase 4: no duplicate comments on GitHub (open decision 2) |
-| 2 | A worker that learns its job was taken away (`job_lost`) does not stop working, it only fails to finish. With the AI call this could waste money. | Phase 4: tell the handler to stop |
+| 1 | A job can run twice. If a worker finishes just as the job is taken back, its work is wasted and the job runs again. Only one worker can mark a job done, but the work itself can happen twice. | Phase 4 made this safe: a second run claims the review row first and finds GitHub's review by its marker. The model call can still be paid twice when two workers overlap. |
+| 2 | A worker that learns its job was taken away (`job_lost`) does not stop working, it only fails to finish. With the AI call this could waste money. | Still open: tell the handler to stop |
 | 3 | A job whose type is unknown is retried like any failure and is dead after 5 attempts. | Small fix, any time |
 | 4 | There is no way to look at dead jobs or run them again, apart from the `status` column in the database. | Phase 5: admin endpoints |
 | 5 | A worker's id is `hostname-pid`, which stays the same when its container restarts. A random part per start would be safer. | Small fix, any time |
@@ -96,3 +115,14 @@ Weak spots seen during Phase 2 and left alone on purpose.
 - `list_pull_request_files` keeps every file's patch in memory (up to 3000 files). That is fine while the review only counts them. Phase 4 should skip or cut very large patches before sending anything to the AI.
 - `GITHUB_POST_TEST_COMMENT=true` makes the bot comment on every pull request of every repository the App is installed on. Keep the App installed on one test repository only, and switch the flag off after the live test. Phase 4 removes it.
 - The private key is mounted by Docker Compose as a file the non-root `appuser` must be able to read. If the worker log says `PermissionError`, that is why; it has not been tried on a real key yet.
+
+## Notes from Phase 4
+
+- The model answers in JSON that the API forces to match a schema, and the answer is checked again. The model's own text is never put into an error message or a log.
+- The model is `claude-haiku-5-5` by default (cheap, as the blueprint asks). The price table in `app/services/cost.py` is copied from Anthropic's price list of 2026-12-10 and can go out of date. A model not in the table gets cost `null`, never zero.
+- Quality of the reviews has not been measured. There is no eval set yet (Phase 7). Until then, judge the reviews by reading them, and expect some noise.
+- Prompt injection: the diff is declared data, wrapped in random markers, and the answer is checked, but a clever diff may still bend a review. The bot cannot do harm with it: it can only post a comment, with mentions removed.
+- A draft pull request is reviewed like any other. Skipping drafts is a small change in `webhook_ingest.py` if wanted.
+- If a review is re-run for the same commit (Phase 5's rerun button), it reuses the same row; see the blueprint's section 11.
+- The Anthropic key is passed only to the worker container. The API container never sees it.
+- Unreviewed: very large pull requests are cut to the budget; the review text says which files were left out.

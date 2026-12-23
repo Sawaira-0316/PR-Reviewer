@@ -1,7 +1,7 @@
 """What a worker does with each type of job.
 
-The review is still a stand-in: it reads the pull request's files from GitHub and logs what it
-found, and can post a short test comment. The real review is built in Phase 4.
+The review job reads the webhook event, finds out which pull request it is about, and hands it to
+the review engine. This file only connects the pieces; the thinking is in services/review_engine.py.
 """
 
 import asyncio
@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
 
+import anthropic
 import httpx
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,18 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.db.models import Job, WebhookEvent
 from app.db.session import get_engine
+from app.llm.anthropic_provider import AnthropicReviewer
+from app.llm.base import ReviewProvider
 from app.services.github_auth import GitHubAppAuth
 from app.services.github_client import GitHubClient
 from app.services.github_events import pull_request_from_payload
+from app.services.review_engine import EngineLimits, review_pull_request
 
 log = structlog.get_logger()
 
 Handler = Callable[[Job], Awaitable[None]]
-
-TEST_COMMENT = (
-    "This is a connection test from the PR Reviewer bot. I can see {files} changed file(s) in "
-    "this pull request. Real reviews come later."
-)
 
 
 class UnknownJobType(Exception):
@@ -60,8 +59,27 @@ async def github_session() -> AsyncIterator[GitHubClient | None]:
         yield GitHubClient(http, auth)
 
 
-async def look_at_pull_request(event_id: int) -> None:
-    """Read the pull request's files from GitHub, and post a test comment if that is switched on."""
+def make_provider() -> ReviewProvider | None:
+    """The model that writes reviews, or None when no Anthropic key is set."""
+    settings = get_settings()
+    if settings.anthropic_api_key is None:
+        return None
+    client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())
+    return AnthropicReviewer(client, settings.review_model)
+
+
+def engine_limits() -> EngineLimits:
+    settings = get_settings()
+    return EngineLimits(
+        max_chunk_chars=settings.review_max_chunk_chars,
+        max_chunks=settings.review_max_chunks,
+        max_findings=settings.review_max_findings,
+        min_severity=settings.review_min_severity,
+    )
+
+
+async def review_event(event_id: int) -> None:
+    """Review the pull request that a webhook event is about."""
     async with AsyncSession(get_engine()) as session:
         event = await session.get(WebhookEvent, event_id)
     if event is None:
@@ -76,35 +94,36 @@ async def look_at_pull_request(event_id: int) -> None:
         if github is None:
             log.info("review_skipped", event_id=event_id, reason="no GitHub App is set up")
             return
+        provider = make_provider()
+        if provider is None:
+            log.info("review_skipped", event_id=event_id, reason="no Anthropic key is set")
+            return
 
-        files = await github.list_pull_request_files(
-            pull_request.installation_id, pull_request.repo, pull_request.number
-        )
+        # expire_on_commit=False: the engine keeps using the review after each commit.
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            review = await review_pull_request(
+                session,
+                github,
+                provider,
+                pull_request,
+                event_id=event_id,
+                limits=engine_limits(),
+            )
         log.info(
-            "pull_request_files_read",
+            "review_result",
             repo=pull_request.repo,
             number=pull_request.number,
-            files=len(files),
-            additions=sum(f.additions for f in files),
-            deletions=sum(f.deletions for f in files),
+            review_id=review.id,
+            status=review.status,
         )
-
-        if get_settings().github_post_test_comment:
-            review_id = await github.create_review(
-                pull_request.installation_id,
-                pull_request.repo,
-                pull_request.number,
-                commit_sha=pull_request.head_sha,
-                body=TEST_COMMENT.format(files=len(files)),
-            )
-            log.info("test_comment_posted", repo=pull_request.repo, review_id=review_id)
 
 
 async def review(job: Job) -> None:
-    """Stand-in for the review.
+    """Run a review job.
 
-    Two switches exist for demos and will be removed in Phase 4:
-    {"seconds": 20} pretends to work for 20 seconds, and {"fail": true} fails.
+    Two demo switches remain because the queue tests use them to make a job slow or failing:
+    {"seconds": 20} pretends to work for 20 seconds, and {"fail": true} fails. Only we write job
+    payloads, so nobody outside can set them.
     """
     log.info(
         "review_started",
@@ -118,7 +137,7 @@ async def review(job: Job) -> None:
 
     event_id = job.payload.get("event_id")
     if event_id is not None:
-        await look_at_pull_request(event_id)
+        await review_event(event_id)
     log.info("review_finished", job_id=job.id)
 
 
