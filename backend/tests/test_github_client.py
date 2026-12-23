@@ -364,3 +364,78 @@ async def test_no_error_message_contains_the_token(status):
 
     assert TOKEN not in str(error.value)
     assert "Bearer" not in str(error.value)
+
+
+# --- the reviews already on a pull request ---------------------------------------------------
+
+
+def review_json(review_id, body="text", user_type="Bot"):
+    return {"id": review_id, "body": body, "user": {"login": "x", "type": user_type}}
+
+
+async def test_the_reviews_on_a_pull_request_are_read_with_their_author_type():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json=[review_json(1, "hello"), review_json(2, None, "User"), {"id": 3, "body": "x"}],
+        )
+
+    client, http = client_for(handler)
+    async with http:
+        reviews = await client.list_reviews(5, "octo/repo", 7)
+
+    assert [(r.id, r.body, r.author_type) for r in reviews] == [
+        (1, "hello", "Bot"),
+        (2, "", "User"),  # a review without text has an empty body, not None
+        (3, "x", None),  # GitHub left out the author (a deleted account)
+    ]
+    assert seen[0].url.path == "/repos/octo/repo/pulls/7/reviews"
+    assert seen[0].method == "GET"
+
+
+async def test_all_pages_of_reviews_are_read():
+    pages = {"1": [review_json(i) for i in range(100)], "2": [review_json(1000)]}
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.params["page"])
+        return httpx.Response(200, json=pages[request.url.params["page"]])
+
+    client, http = client_for(handler)
+    async with http:
+        reviews = await client.list_reviews(5, "octo/repo", 7)
+
+    assert len(reviews) == 101 and seen == ["1", "2"]
+
+
+@pytest.mark.parametrize("answer", [{"message": "oops"}, [{"body": "no id"}], ["not a review"]])
+async def test_an_odd_list_of_reviews_is_an_error(answer):
+    client, http = client_for(lambda r: httpx.Response(200, json=answer))
+
+    async with http:
+        with pytest.raises(GitHubError, match="could not be understood"):
+            await client.list_reviews(5, "octo/repo", 7)
+
+
+@pytest.mark.parametrize(("repo", "number"), [("not-a-repo", 7), ("octo/repo", 0), ("a/../b", 1)])
+async def test_listing_reviews_checks_the_repo_and_number_first(repo, number):
+    def handler(request):
+        raise AssertionError("no request should be sent")
+
+    client, http = client_for(handler)
+    async with http:
+        with pytest.raises(ValueError):
+            await client.list_reviews(5, repo, number)
+
+
+async def test_a_422_is_its_own_kind_of_error_so_the_caller_can_react():
+    from app.services.github_client import GitHubRejected
+
+    client, http = client_for(lambda r: httpx.Response(422, json={"message": "line not in diff"}))
+
+    async with http:
+        with pytest.raises(GitHubRejected, match="line not in diff"):
+            await client.create_review(5, "octo/repo", 7, commit_sha="abc1234", body="hi")

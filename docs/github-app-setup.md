@@ -75,7 +75,20 @@ Edit `.env` (it is not in git). Use forward slashes in the path:
 ```
 GITHUB_APP_CLIENT_ID=Iv23...
 GITHUB_PRIVATE_KEY_FILE=E:/secrets/pr-reviewer-app.pem
-GITHUB_POST_TEST_COMMENT=true
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+The Anthropic key comes from the Claude Console (platform.claude.com). Every review costs a little
+money, so set a monthly spending limit there first. Without this line the worker still runs, but it
+skips every review (`review_skipped` ... `no Anthropic key is set`).
+
+Phase 4 added two tables (`reviews` and `findings`). Bring your local database up to date first,
+or the worker fails on its first review:
+
+```powershell
+cd backend
+uv run python scripts/migrate.py upgrade head
+cd ..
 ```
 
 Then restart so the worker picks it up:
@@ -99,11 +112,14 @@ the log says why (file not found, or not a usable key).
    docker compose logs -f worker
    ```
 
-   You should see `review_started`, `pull_request_files_read` (with the number of files),
-   `test_comment_posted`, `review_finished` and `job_done`.
-4. On the pull request page, the bot's review comment appears.
+   You should see `review_started`, `review_analyzed` (findings, tokens and cost), `review_posted`,
+   `review_result` and `job_done`.
+4. On the pull request page, the bot's review appears: a summary, and inline comments on the lines
+   it found problems on. The summary ends with a hidden marker; that is how the bot recognises its
+   own review after a crash.
 
-Push another commit to the branch to see a second review (event `synchronize`).
+Push another commit to the branch to see a second review (event `synchronize`). Sending the same
+commit again does nothing: one review per commit.
 
 ## When something is wrong
 
@@ -119,8 +135,14 @@ Push another commit to the branch to see a second review (event `synchronize`).
 | `Resource not accessible by integration` | Pull requests permission is missing. After changing a permission, GitHub asks the account owner to accept it on the installation page |
 | `job_rate_limited` | GitHub asked the bot to slow down. The job waits as long as GitHub said |
 | `review_skipped` ... `no GitHub App is set up` | `GITHUB_APP_CLIENT_ID` or the key file is empty in `.env` |
+| `review_skipped` ... `no Anthropic key is set` | `ANTHROPIC_API_KEY` is empty in `.env` |
+| Job error `LlmError: Anthropic answered HTTP 401` | The Anthropic key is wrong or was revoked |
+| Job error `LlmError: ... HTTP 400` ... `credit balance` | The Console account has no credit left |
+| Job error `LlmRateLimited` | Anthropic asked the bot to slow down. The job waits as long as it said |
+| `inline_comments_refused` in the log | GitHub refused a comment's line. The bot posts everything in the review text instead |
 
-## Switching the test comment off
+## Turning the review off
 
-Set `GITHUB_POST_TEST_COMMENT=false` (or remove the line) and restart. The bot then only reads
-the pull request's files and logs what it found. The real review comments arrive in Phase 4.
+Remove `ANTHROPIC_API_KEY` from `.env` and restart the worker. Webhooks are still saved, but no
+review is made and nothing is posted. To stop the bot completely, uninstall the App from the
+repository (App settings, **Install App**).

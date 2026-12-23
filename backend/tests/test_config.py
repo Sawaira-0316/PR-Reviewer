@@ -62,20 +62,17 @@ def test_github_app_is_not_configured_by_default():
     assert settings.github_app_client_id is None
     assert settings.github_private_key_path is None
     assert settings.github_app_configured is False
-    assert settings.github_post_test_comment is False
 
 
 def test_github_app_settings_are_read_when_both_are_given(monkeypatch):
     monkeypatch.setenv("GITHUB_APP_CLIENT_ID", "Iv23fake")
     monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "/run/secrets/github_app_key")
-    monkeypatch.setenv("GITHUB_POST_TEST_COMMENT", "true")
 
     settings = Settings()
 
     assert settings.github_app_client_id == "Iv23fake"
     assert str(settings.github_private_key_path).endswith("github_app_key")
     assert settings.github_app_configured is True
-    assert settings.github_post_test_comment is True
 
 
 @pytest.mark.parametrize("name", ["GITHUB_APP_CLIENT_ID", "GITHUB_PRIVATE_KEY_PATH"])
@@ -92,3 +89,51 @@ def test_empty_github_app_settings_count_as_not_set(monkeypatch):
     monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "")
 
     assert Settings().github_app_configured is False
+
+
+def test_the_review_is_off_until_both_the_github_app_and_an_anthropic_key_are_set(monkeypatch):
+    assert Settings().review_configured is False
+    assert Settings().anthropic_api_key is None
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake-key-for-tests")
+    assert Settings().review_configured is False  # still no GitHub App
+
+    monkeypatch.setenv("GITHUB_APP_CLIENT_ID", "Iv23fake")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "/run/secrets/github_app_key")
+    assert Settings().review_configured is True
+
+
+def test_the_anthropic_key_is_hidden_when_settings_are_printed(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake-key-for-tests")
+
+    assert "sk-ant-fake-key-for-tests" not in repr(Settings())
+
+
+def test_an_empty_anthropic_key_counts_as_not_set(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+
+    assert Settings().anthropic_api_key is None
+
+
+def test_review_defaults_use_a_small_model_and_modest_limits():
+    settings = Settings()
+
+    assert settings.review_model == "claude-haiku-5-5"
+    assert settings.review_max_chunks * settings.review_max_chunk_chars <= 400_000
+    assert settings.review_min_severity == "low"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("REVIEW_MAX_CHUNKS", "0"),
+        ("REVIEW_MAX_CHUNKS", "500"),
+        ("REVIEW_MAX_CHUNK_CHARS", "10"),
+        ("REVIEW_MIN_SEVERITY", "urgent"),
+    ],
+)
+def test_review_limits_outside_a_sensible_range_are_refused(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError):
+        Settings()

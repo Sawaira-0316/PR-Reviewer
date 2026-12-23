@@ -1,14 +1,14 @@
 # Local development only.
 
-x-backend: &backend
-  build: ./backend
-  environment:
+x-environment: &environment
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?copy .env.example to .env}:${POSTGRES_PASSWORD:?copy .env.example to .env}@postgres:5432/${POSTGRES_DB:?copy .env.example to .env}
     GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?set it in .env}
     # Optional: the GitHub App. The key file is only mounted into the worker, see `secrets`.
     GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
     GITHUB_PRIVATE_KEY_PATH: ${GITHUB_PRIVATE_KEY_FILE:+/run/secrets/github_app_key}
-    GITHUB_POST_TEST_COMMENT: ${GITHUB_POST_TEST_COMMENT:-false}
+
+x-backend: &backend
+  build: ./backend
   depends_on:
     postgres:
       condition: service_healthy
@@ -16,6 +16,7 @@ x-backend: &backend
 services:
   api:
     <<: *backend
+    environment: *environment
     ports:
       - "127.0.0.1:8000:8000" # this computer only, not the whole network
     healthcheck:
@@ -26,6 +27,12 @@ services:
 
   worker:
     <<: *backend
+    environment:
+      <<: *environment
+      # Only the worker talks to the model, so only the worker gets the key. Optional: without
+      # it the worker still runs but skips every review.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      REVIEW_MODEL: ${REVIEW_MODEL:-claude-haiku-5-5}
     command: ["python", "-m", "app.workers.main"]
     secrets:
       - github_app_key

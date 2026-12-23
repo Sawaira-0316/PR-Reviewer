@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.db.models import Job
 from app.db.session import get_engine
+from app.llm.base import LlmRateLimited
 from app.queue.jobs import (
     HEARTBEAT_EVERY,
     claim_next,
@@ -68,8 +69,8 @@ async def run_job(job: Job) -> None:
         await get_handler(job.type)(job)
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
-        if isinstance(exc, GitHubRateLimited):
-            # GitHub said how long to wait, so wait that long instead of our usual delay.
+        if isinstance(exc, GitHubRateLimited | LlmRateLimited):
+            # The service said how long to wait, so wait that long instead of our usual delay.
             retry_after = timedelta(seconds=exc.retry_after)
             log.warning("job_rate_limited", job_id=job.id, retry_after=exc.retry_after)
         else:

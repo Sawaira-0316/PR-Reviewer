@@ -21,6 +21,7 @@ from app.services.github_auth import (
 
 FILES_PER_PAGE = 100  # the most GitHub allows
 MAX_FILE_PAGES = 30  # GitHub returns at most 3000 files for a pull request
+MAX_REVIEW_PAGES = 20  # 2000 reviews on one pull request is already far beyond normal
 WAIT_WHEN_NOT_TOLD = 60.0  # seconds. GitHub's advice when it gives no better hint
 
 REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -33,6 +34,18 @@ class GitHubRateLimited(GitHubError):
     def __init__(self, message: str, retry_after: float) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class GitHubRejected(GitHubError):
+    """GitHub understood the request and refused its content (HTTP 422), for example a comment
+    on a line that is not part of the diff. Sending the same thing again will not help."""
+
+
+@dataclass(frozen=True)
+class ExistingReview:
+    id: int
+    body: str
+    author_type: str | None  # GitHub calls it the user's "type": "User", "Bot", ...
 
 
 @dataclass(frozen=True)
@@ -97,6 +110,39 @@ class GitHubClient:
             if len(items) < FILES_PER_PAGE:
                 break
         return files
+
+    async def list_reviews(
+        self, installation_id: int, repo: str, number: int
+    ) -> list[ExistingReview]:
+        """The reviews already on a pull request (anyone's), oldest first."""
+        check_repo(repo)
+        check_number(number)
+        reviews: list[ExistingReview] = []
+        for page in range(1, MAX_REVIEW_PAGES + 1):
+            response = await self._request(
+                installation_id,
+                "GET",
+                f"/repos/{repo}/pulls/{number}/reviews",
+                params={"per_page": FILES_PER_PAGE, "page": page},
+            )
+            items = response.json()
+            if not isinstance(items, list):
+                raise GitHubError("GitHub's list of reviews could not be understood")
+            for item in items:
+                try:
+                    author = item.get("user") or {}
+                    reviews.append(
+                        ExistingReview(
+                            id=int(item["id"]),
+                            body=item["body"] or "",
+                            author_type=author.get("type"),
+                        )
+                    )
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    raise GitHubError("GitHub's list of reviews could not be understood") from None
+            if len(items) < FILES_PER_PAGE:
+                break
+        return reviews
 
     async def create_review(
         self,
@@ -175,6 +221,10 @@ class GitHubClient:
                 raise GitHubRateLimited(
                     f"GitHub asked us to slow down (HTTP {status}): {message}", wait
                 )
+        if status == 422:
+            raise GitHubRejected(
+                f"GitHub answered HTTP 422 to {method} {path}: {message} (content refused)"
+            )
         raise GitHubError(f"GitHub answered HTTP {status} to {method} {path}: {message}")
 
     def _how_long_to_wait(self, response: httpx.Response, message: str) -> float | None:
