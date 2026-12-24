@@ -3,13 +3,38 @@
 from enum import StrEnum
 from typing import Any
 
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import WebhookEvent
+from app.db.models import Installation, WebhookEvent
 from app.queue.jobs import enqueue
 
 REVIEW_ACTIONS = {"opened", "reopened", "synchronize"}
+
+
+async def track_installation(
+    session: AsyncSession, event_type: str, action: str | None, installation_id: int | None
+) -> None:
+    """Remember when an installation is suspended or removed, so no reviews are made for it.
+
+    GitHub sends `installation` events to every App without being asked. This changes the row in
+    the same transaction that stores the event. An installation we have not seen yet has no row,
+    and then there is nothing to change: the review job creates it later.
+    """
+    if event_type != "installation" or installation_id is None:
+        return
+    if action in ("suspend", "deleted"):
+        value = func.coalesce(Installation.suspended_at, func.now())
+    elif action in ("unsuspend", "created"):
+        value = None
+    else:
+        return
+    await session.execute(
+        update(Installation)
+        .where(Installation.github_installation_id == installation_id)
+        .values(suspended_at=value)
+    )
 
 
 class IngestResult(StrEnum):
@@ -75,6 +100,7 @@ async def ingest(
             await session.rollback()
             return IngestResult.DUPLICATE
 
+        await track_installation(session, event_type, action, installation_id)
         if needs_review:
             await enqueue(session, "review", {"event_id": event_id})
 

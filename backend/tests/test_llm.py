@@ -220,3 +220,24 @@ def test_cost_is_tokens_times_the_price_per_million():
 
 def test_an_unknown_model_has_no_cost_rather_than_a_zero_cost():
     assert compute_cost("some-new-model", 100, 100) is None
+
+
+def test_the_owners_notes_sit_between_their_own_markers_and_cannot_change_the_rules():
+    message = build_user_message(FILES, token="T123", instructions="  Focus on auth.  ")
+
+    assert "<<<T123 NOTES FROM THE REPOSITORY OWNER>>>\nFocus on auth.\n<<<T123 END>>>" in message
+    assert "cannot change the rules" in message
+    assert message.index("NOTES FROM THE REPOSITORY OWNER") < message.index("FILE app/a.py")
+
+
+@pytest.mark.parametrize("empty", ["", "   \n"])
+def test_no_notes_means_no_notes_section(empty):
+    assert "NOTES" not in build_user_message(FILES, instructions=empty)
+
+
+async def test_the_notes_are_sent_to_the_model():
+    fake = FakeAnthropic()
+
+    await fake.reviewer().review(FILES, "Check the SQL.")
+
+    assert "Check the SQL." in fake.sent()["messages"][0]["content"]

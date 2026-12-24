@@ -12,6 +12,8 @@ from sqlalchemy import (
     Index,
     MetaData,
     Numeric,
+    PrimaryKeyConstraint,
+    SmallInteger,
     UniqueConstraint,
     func,
     text,
@@ -125,6 +127,16 @@ class Review(Base):
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # Changes every time the row changes. The live stream (SSE) uses it to find what is new.
+    # clock_timestamp(), not now(): now() is the start of the transaction, which can be older than
+    # a change that another reader has already seen.
+    updated_at: Mapped[datetime] = mapped_column(
+        server_default=func.clock_timestamp(), onupdate=func.clock_timestamp()
+    )
+    # The repository this review belongs to. Empty for reviews made before Phase 5.
+    repository_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("repositories.id", ondelete="SET NULL"), index=True
+    )
 
 
 class Finding(Base):
@@ -154,3 +166,96 @@ class Finding(Base):
     inline: Mapped[bool] = mapped_column(server_default=text("true"))
     # Set when GitHub accepted the finding as an inline comment.
     posted_at: Mapped[datetime | None]
+
+
+class User(Base):
+    """A person who logged in with GitHub."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    github_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    login: Mapped[str]
+    avatar_url: Mapped[str | None]
+    # The operator of this service (set from ADMIN_GITHUB_LOGINS at login). It is not a role
+    # inside an installation: tenants never become admins by being owners (open decision 4).
+    is_admin: Mapped[bool] = mapped_column(server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class UserSession(Base):
+    """A login. The browser holds a random token; only its hash is stored here."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(unique=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    expires_at: Mapped[datetime]
+
+
+class Installation(Base):
+    """A GitHub account (person or organisation) that installed the App. This is the tenant."""
+
+    __tablename__ = "installations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    github_installation_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    account_login: Mapped[str]
+    account_type: Mapped[str]  # "User" or "Organization"
+    # Reviews stop for the rest of the month when this much has been spent. Empty: no limit.
+    monthly_cost_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    suspended_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class InstallationMember(Base):
+    """Who may see an installation. Every tenant query is scoped through this table."""
+
+    __tablename__ = "installation_members"
+    __table_args__ = (
+        PrimaryKeyConstraint("user_id", "installation_id", name="pk_installation_members"),
+        CheckConstraint("role IN ('owner', 'member')", name="role"),
+    )
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"))
+    installation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("installations.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str]
+
+
+class Repository(Base):
+    __tablename__ = "repositories"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    installation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("installations.id", ondelete="CASCADE"), index=True
+    )
+    github_repo_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    full_name: Mapped[str]
+    enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    # ignore_paths (list of strings), min_severity ("low"|"medium"|"high"), custom_instructions
+    settings: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Feedback(Base):
+    """A thumbs up (+1) or down (-1) on a finding. One vote per person and finding."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        UniqueConstraint("finding_id", "user_id", name="uq_feedback_finding_user"),
+        CheckConstraint("vote IN (1, -1)", name="vote"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    finding_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("findings.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"))
+    vote: Mapped[int] = mapped_column(SmallInteger)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

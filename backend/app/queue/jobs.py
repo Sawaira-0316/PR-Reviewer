@@ -146,3 +146,17 @@ async def release_stuck_jobs(session: AsyncSession, stuck_after: timedelta = STU
         )
     )
     return result.rowcount
+
+
+async def retry_dead(session: AsyncSession, job_id: int) -> bool:
+    """Put a dead job back in the queue with a fresh set of attempts (the operator's decision).
+
+    Only a job that really is dead is touched, so a click on a job that is running or done does
+    nothing. Returns False in that case. This does not commit.
+    """
+    result = await session.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.status == "dead")
+        .values(status="queued", attempts=0, run_at=func.now(), locked_at=None, locked_by=None)
+    )
+    return result.rowcount == 1

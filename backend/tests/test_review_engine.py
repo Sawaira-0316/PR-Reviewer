@@ -108,9 +108,11 @@ class FakeProvider:
         self.model = model
         self.tokens = tokens
         self.calls: list[list[DiffFile]] = []
+        self.instructions: list[str] = []
 
-    async def review(self, files: list[DiffFile]) -> ProviderResult:
+    async def review(self, files: list[DiffFile], instructions: str = "") -> ProviderResult:
         self.calls.append(files)
+        self.instructions.append(instructions)
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
@@ -592,3 +594,154 @@ async def test_a_review_that_is_already_on_github_is_not_listed_or_posted_again(
 
     assert again.status == "done"
     assert len(github.requests) == requests_before  # not even a look at GitHub
+
+
+# --- the tenant's own settings ---------------------------------------------------------------
+
+
+def tenant(**changes):
+    from app.services.tenants import TenantContext
+
+    values = {
+        "repository_id": None,
+        "enabled": True,
+        "suspended": False,
+        "ignore_paths": (),
+        "min_severity": None,
+        "custom_instructions": "",
+        "monthly_cap_usd": None,
+        "spent_this_month_usd": Decimal(0),
+    }
+    values.update(changes)
+    return TenantContext(**values)
+
+
+async def run_with(session, github, provider, tenant_context, **limits) -> Review:
+    return await review_pull_request(
+        session,
+        github.client(),
+        provider,
+        PULL_REQUEST,
+        limits=EngineLimits(**limits),
+        tenant=tenant_context,
+    )
+
+
+async def test_the_review_remembers_which_repository_it_belongs_to(db_session):
+    from factories import make_installation, make_repo
+
+    installation = await make_installation(db_session, "octo")
+    repository = await make_repo(db_session, installation, "repo")
+
+    review = await run_with(
+        db_session, FakeGitHub(), FakeProvider([]), tenant(repository_id=repository.id)
+    )
+
+    assert review.repository_id == repository.id
+
+
+@pytest.mark.parametrize(
+    ("changes", "words"),
+    [
+        ({"enabled": False}, "switched off"),
+        ({"suspended": True}, "suspended"),
+        ({"monthly_cap_usd": Decimal("1"), "spent_this_month_usd": Decimal("1")}, "cost limit"),
+    ],
+)
+async def test_a_tenant_that_may_not_be_reviewed_costs_nothing_and_posts_nothing(
+    db_session, changes, words
+):
+    github, provider = FakeGitHub(), FakeProvider([problem()])
+
+    review = await run_with(db_session, github, provider, tenant(**changes))
+
+    assert review.status == "skipped" and words in review.error
+    assert github.requests == [] and provider.calls == []  # not even the file list was read
+    assert review.cost_usd is None and review.finished_at is not None
+
+
+async def test_a_skipped_review_is_done_for_real_after_a_rerun_with_better_settings(db_session):
+    github, provider = FakeGitHub(), FakeProvider([problem()])
+    skipped = await run_with(db_session, github, provider, tenant(enabled=False))
+    # What the rerun endpoint does to the row:
+    await db_session.execute(
+        update(Review)
+        .where(Review.id == skipped.id)
+        .values(status="queued", run=Review.run + 1, error=None, finished_at=None, started_at=None)
+    )
+    await db_session.commit()
+    db_session.expire_all()
+
+    review = await run_with(db_session, github, provider, tenant(enabled=True))
+
+    assert review.status == "done" and review.run == 2 and github.posts == 1
+
+
+async def test_the_repositorys_ignore_paths_are_applied_on_top_of_the_global_ones(db_session):
+    github = FakeGitHub(files=[pr_file("docs/a.py"), pr_file("app/b.py"), pr_file("legacy/c.py")])
+    provider = FakeProvider([])
+
+    review = await run_with(
+        db_session, github, provider, tenant(ignore_paths=("docs/",)), ignore=("legacy/",)
+    )
+
+    assert [f.filename for chunk in provider.calls for f in chunk] == ["app/b.py"]
+    assert "docs/a.py: ignored by the repository's settings" in review.notes
+    assert "legacy/c.py: ignored by the repository's settings" in review.notes
+
+
+async def test_the_repositorys_minimum_severity_beats_the_global_one(db_session):
+    provider = FakeProvider([problem(line=1, severity="low"), problem(line=2, severity="high")])
+
+    review = await run_with(
+        db_session, FakeGitHub(), provider, tenant(min_severity="high"), min_severity="low"
+    )
+
+    assert [f.severity for f in await findings_of(db_session, review)] == ["high"]
+
+
+async def test_the_owners_notes_reach_the_model(db_session):
+    provider = FakeProvider([])
+
+    await run_with(
+        db_session, FakeGitHub(), provider, tenant(custom_instructions="Look at SQL first.")
+    )
+
+    assert provider.instructions == ["Look at SQL first."]
+
+
+async def test_without_notes_the_model_gets_empty_notes(db_session):
+    provider = FakeProvider([])
+
+    await run(db_session, FakeGitHub(), provider)
+
+    assert provider.instructions == [""]
+
+
+async def test_a_rerun_adds_its_tokens_and_cost_to_the_earlier_run(db_session):
+    github, provider = FakeGitHub(), FakeProvider([problem()], tokens=(1000, 200))
+    first = await run(db_session, github, provider)
+    assert (first.tokens_in, first.cost_usd, first.run) == (1000, Decimal("0.000200"), 1)
+    await db_session.execute(
+        update(Review)
+        .where(Review.id == first.id)
+        .values(
+            status="queued",
+            run=2,
+            analyzed_at=None,
+            github_review_id=None,
+            started_at=None,
+            finished_at=None,
+        )
+    )
+    await db_session.commit()
+    db_session.expire_all()
+
+    second = await run(db_session, github, provider)
+
+    assert (second.tokens_in, second.tokens_out) == (2000, 400)
+    assert second.cost_usd == Decimal("0.000400")
+    assert second.status == "done" and second.run == 2
+    assert github.posts == 2  # a new review for the new run
+    assert marker_for(second) in github.posted[1]["body"]
+    assert marker_for(second) not in github.posted[0]["body"]

@@ -12,7 +12,7 @@ crash at any moment):
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -26,6 +26,7 @@ from app.services.cost import compute_cost
 from app.services.diff_utils import DiffFile, Skipped, make_plan
 from app.services.github_client import GitHubClient, GitHubRejected, ReviewComment
 from app.services.github_events import PullRequestRef
+from app.services.tenants import TenantContext
 
 log = structlog.get_logger()
 
@@ -70,9 +71,14 @@ async def review_pull_request(
     *,
     event_id: int | None = None,
     limits: EngineLimits = EngineLimits(),  # noqa: B008  (frozen, so sharing it is safe)
+    tenant: TenantContext | None = None,
 ) -> Review:
-    """Review one commit of one pull request. Safe to call again after a crash."""
-    review = await _claim(session, pull_request, event_id)
+    """Review one commit of one pull request. Safe to call again after a crash.
+
+    `tenant` carries the repository's own settings and the installation's cost limit. Without it
+    (the tests of the engine itself) the review runs with the global limits only.
+    """
+    review = await _claim(session, pull_request, event_id, tenant)
     if review is None:
         existing = await _find(session, pull_request)
         log.info("review_already_done", review_id=existing.id, status=existing.status)
@@ -80,8 +86,15 @@ async def review_pull_request(
 
     review_id = review.id  # a rollback below makes the object forget its values
     try:
-        if review.analyzed_at is None:
-            await _analyze(session, github, provider, pull_request, review, limits)
+        if tenant is not None and review.analyzed_at is None and tenant.skip_reason:
+            # Nothing is sent to GitHub or to the model. A rerun after the owner changes the
+            # setting reviews it for real.
+            review.status = "skipped"
+            review.error = tenant.skip_reason
+            review.analyzed_at = None
+            log.info("review_skipped_by_settings", review_id=review.id, reason=tenant.skip_reason)
+        elif review.analyzed_at is None:
+            await _analyze(session, github, provider, pull_request, review, limits, tenant)
         if review.status != "skipped":
             await _post(session, github, pull_request, review)
             review.status = "done"
@@ -110,7 +123,10 @@ async def _find(session: AsyncSession, pull_request: PullRequestRef) -> Review:
 
 
 async def _claim(
-    session: AsyncSession, pull_request: PullRequestRef, event_id: int | None
+    session: AsyncSession,
+    pull_request: PullRequestRef,
+    event_id: int | None,
+    tenant: TenantContext | None = None,
 ) -> Review | None:
     """Take the right to work on this review, or None if it is already finished.
 
@@ -125,6 +141,7 @@ async def _claim(
             pr_number=pull_request.number,
             head_sha=pull_request.head_sha,
             event_id=event_id,
+            repository_id=tenant.repository_id if tenant else None,
         )
         .on_conflict_do_nothing(index_elements=["repo", "pr_number", "head_sha"])
     )
@@ -157,8 +174,17 @@ async def _analyze(
     pull_request: PullRequestRef,
     review: Review,
     limits: EngineLimits,
+    tenant: TenantContext | None = None,
 ) -> None:
     """Stage 1: ask the model and save what it found."""
+    instructions = ""
+    if tenant is not None:
+        limits = replace(
+            limits,
+            ignore=(*limits.ignore, *tenant.ignore_paths),
+            min_severity=tenant.min_severity or limits.min_severity,
+        )
+        instructions = tenant.custom_instructions
     files = await github.list_pull_request_files(
         pull_request.installation_id, pull_request.repo, pull_request.number
     )
@@ -178,7 +204,7 @@ async def _analyze(
 
     for chunk in plan.chunks:
         try:
-            result = await provider.review(chunk)
+            result = await provider.review(chunk, instructions)
         except LlmRefused:
             declined += 1
             continue
@@ -189,10 +215,13 @@ async def _analyze(
             summaries.append(result.output.summary.strip())
         problems += _check_findings(result.output.findings, chunk)
 
-    review.tokens_in = tokens_in
-    review.tokens_out = tokens_out
-    review.model = model
-    review.cost_usd = compute_cost(model, tokens_in, tokens_out) if model else None
+    # Added to what earlier runs of the same commit already cost (a re-run).
+    run_cost = compute_cost(model, tokens_in, tokens_out) if model else None
+    review.tokens_in += tokens_in
+    review.tokens_out += tokens_out
+    review.model = model or review.model
+    if run_cost is not None:
+        review.cost_usd = (review.cost_usd or 0) + run_cost
     review.notes = notes or None
 
     if not plan.chunks or declined == len(plan.chunks):

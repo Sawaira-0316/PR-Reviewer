@@ -16,7 +16,13 @@ x-backend: &backend
 services:
   api:
     <<: *backend
-    environment: *environment
+    environment:
+      <<: *environment
+      # Login with GitHub and the dashboard (Phase 5). Only the API needs these.
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+      ADMIN_GITHUB_LOGINS: ${ADMIN_GITHUB_LOGINS:-}
     ports:
       - "127.0.0.1:8000:8000" # this computer only, not the whole network
     healthcheck:
