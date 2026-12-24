@@ -146,3 +146,37 @@ commit again does nothing: one review per commit.
 Remove `ANTHROPIC_API_KEY` from `.env` and restart the worker. Webhooks are still saved, but no
 review is made and nothing is posted. To stop the bot completely, uninstall the App from the
 repository (App settings, **Install App**).
+
+## Login for the dashboard (Phase 5)
+
+The API lets people log in with GitHub and then shows each person only their own installations. Two
+things are needed on the App, and one in `.env`.
+
+1. **Callback URL.** App settings, "Identifying and authorizing users", **Callback URL**:
+   `http://localhost:8000/api/v1/auth/github/callback` (when deployed, your public address instead).
+   It must match `PUBLIC_BASE_URL` in `.env` exactly.
+2. **Client secret.** On the same page, "Client secrets", **Generate a new client secret**. GitHub
+   shows it once. Put it in `.env` as `GITHUB_APP_CLIENT_SECRET=...`. Never paste it in a chat.
+3. **Operators.** `ADMIN_GITHUB_LOGINS=your-github-login` in `.env` gives you the `/api/v1/admin/...`
+   tools (webhook log, replay, dead-letter list). Other people get no admin rights, even as owners.
+
+Restart the API (`docker compose up --build -d --wait`). To try it, open
+`http://localhost:8000/api/v1/auth/github/login` in a browser. After you approve, you are sent to
+`FRONTEND_ORIGIN` (the page built in Phase 6; until then it simply does not load). Then
+`http://localhost:8000/api/v1/me` shows who you are. `http://localhost:8000/docs` lists every endpoint.
+
+What to expect:
+
+| What you see | Likely cause |
+|---|---|
+| 503 "Login with GitHub is not set up" | `GITHUB_APP_CLIENT_ID` or `GITHUB_APP_CLIENT_SECRET` is empty |
+| GitHub says "redirect_uri is not associated" | The Callback URL in the App settings differs from `PUBLIC_BASE_URL` |
+| 400 "The login expired or did not start here" | You opened the callback link directly, or cookies are blocked. Start again at `/login` |
+| 502 "GitHub did not accept the login" | Wrong or expired client secret |
+| `/me` shows no installations | The App is not installed on your account, or you logged in before installing. Log in again |
+
+Notes:
+
+- Your list of installations is read from GitHub at login. If you install the App afterwards, log in again.
+- The GitHub token used during login is thrown away at once. Only a random session token is kept (as a hash).
+- Reviews do not need a login. The App still reviews every repository it is installed on.

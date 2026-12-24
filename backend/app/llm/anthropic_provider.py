@@ -31,13 +31,18 @@ class AnthropicReviewer:
         self._model = model
         self._max_output_tokens = max_output_tokens
 
-    async def review(self, files: list[DiffFile]) -> ProviderResult:
+    async def review(self, files: list[DiffFile], instructions: str = "") -> ProviderResult:
         try:
             response = await self._client.messages.create(
                 model=self._model,
                 max_tokens=self._max_output_tokens,
                 system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": build_user_message(files)}],
+                messages=[
+                    {
+                        "role": "user",
+                        "content": build_user_message(files, instructions=instructions),
+                    }
+                ],
                 output_config={"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
             )
         except anthropic.RateLimitError as error:

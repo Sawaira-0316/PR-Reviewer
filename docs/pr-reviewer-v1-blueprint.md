@@ -126,11 +126,9 @@ RAG over the repository, multi-agent graph, feedback-driven memory, LLM-as-judge
 
 ## 11. Open decisions
 
-Known weak spots in this blueprint. Not fixed yet; each must be decided before the listed phase starts.
+Known weak spots in this blueprint, and how each was decided.
 
-| # | Weak spot | Why it matters | Decide before |
-|---|---|---|---|
-| 4 | Admin role and payload leakage | `/admin` endpoints exist but the data model has no admin role. Without one, webhook payloads could be exposed across tenants. | Phase 5 (auth and tenant API) |
+No decision is open any more. New weak spots found later go here.
 
 ### Resolved
 
@@ -138,5 +136,6 @@ Known weak spots in this blueprint. Not fixed yet; each must be decided before t
 |---|---|---|
 | 3 | Slow jobs running twice | A slow but healthy worker looks the same as a dead one, so a plain timeout would give its job to a second worker. Phase 2 uses three layers: a working worker sends a heartbeat every 30 seconds, a job is only taken back after 2 quiet minutes, and `complete`, `fail` and `heartbeat` only work for the worker that took the job (compared on `locked_by`). A job whose worker died is taken back and run again, and a slow worker that finishes too late changes nothing. This does not stop the work itself from running twice, which Phase 4 must handle (open decision 2). Covered by tests, including a heartbeat racing the release. |
 | 5 | Replay with a new delivery id | GitHub signs the body but not the `X-GitHub-Delivery` header, so a copied message could carry a new id and pass the delivery-id check. Phase 1 stores a SHA-256 of the raw body in `webhook_events.body_hash` (unique), and the same body twice is a duplicate. Covered by tests. Rows saved before the column existed have no hash. |
-| 1 | Rerun vs unique rule | The unique rule stays. A rerun of the same commit does not create a second row: it resets the same `reviews` row to `queued`, raises `run` by one and replaces its findings (to be built in Phase 5 with the rerun endpoint). The earlier GitHub review stays on the pull request, and the new one carries a marker with the new `run` number, so the two cannot be confused. Phase 4 has the `run` column and the marker, not the endpoint. |
+| 1 | Rerun vs unique rule | The unique rule stays. A rerun of the same commit does not create a second row: it resets the same `reviews` row to `queued`, raises `run` by one and replaces its findings (`POST /api/v1/reviews/{id}/rerun`, Phase 5; it refuses while the review is queued or running, so two clicks start one run). The earlier GitHub review stays on the pull request, and the new one carries a marker with the new `run` number, so the two cannot be confused. |
 | 2 | Duplicate comments after a crash | Two stages and a marker. Stage 1 saves the findings (`analyzed_at`), stage 2 posts one review and saves GitHub's review id at once. All inline comments travel in that one review, so GitHub accepts them together or not at all. The review text ends with a hidden marker (`review id` and `run`). After a crash between "GitHub accepted" and "id saved", the retry lists the pull request's reviews, finds a review by a Bot with the marker, and takes its id instead of posting again. Model text cannot forge the marker (`<!--` is neutralised), and a review written by a person with the marker is ignored. Remaining gap: GitHub may need a moment before a new review shows in the list, so a retry within a second or two of a crash could still post twice. A claim on the review row (10 minute lease) stops two workers doing this at once. Covered by tests. |
+| 4 | Admin role and payload leakage | An "operator" is a GitHub login listed in `ADMIN_GITHUB_LOGINS`, saved as `users.is_admin` at each login. It is not an installation role, so being the owner of an installation never gives admin rights. Every `/admin` endpoint checks it (401 without a login, 403 for everyone else). The webhook list shows no payloads; only the single-event view does, and only to operators. Tenant endpoints never use `is_admin`: even an operator sees tenant data only through their own memberships. Covered by tests. Open: payloads are kept forever (retention is a Phase 8 job). |

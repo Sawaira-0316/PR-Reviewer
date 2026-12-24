@@ -23,6 +23,7 @@ from app.services.github_auth import GitHubAppAuth
 from app.services.github_client import GitHubClient
 from app.services.github_events import pull_request_from_payload
 from app.services.review_engine import EngineLimits, review_pull_request
+from app.services.tenants import prepare_tenant, tenant_from_payload
 
 log = structlog.get_logger()
 
@@ -101,6 +102,8 @@ async def review_event(event_id: int) -> None:
 
         # expire_on_commit=False: the engine keeps using the review after each commit.
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            ref = tenant_from_payload(event.payload)
+            tenant = await prepare_tenant(session, ref) if ref else None
             review = await review_pull_request(
                 session,
                 github,
@@ -108,6 +111,7 @@ async def review_event(event_id: int) -> None:
                 pull_request,
                 event_id=event_id,
                 limits=engine_limits(),
+                tenant=tenant,
             )
         log.info(
             "review_result",

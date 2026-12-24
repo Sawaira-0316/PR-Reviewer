@@ -9,8 +9,8 @@ A phase is finished only when the developer says "Phase N done".
 | 1 | Webhook ingest | Done | - |
 | 2 | Postgres job queue | Done | - |
 | 3 | GitHub client | Done, merged. Live test with real GitHub still open | The App is registered and has a private key, but is not installed on a repository yet. Live test (docs/github-app-setup.md) is combined with Phase 4's |
-| 4 | Review engine | Code complete, not merged | Live test with a real model and a real pull request (needs an Anthropic key), then "Phase 4 done" |
-| 5 | Auth and tenant API | Not started | Open decision 4, and viewing and retrying dead jobs |
+| 4 | Review engine | Done, merged. Live test with a real model still open | Needs an Anthropic key, the App installed on a test repository, and a tunnel (docs/github-app-setup.md) |
+| 5 | Auth and tenant API | Code complete, not merged | Live test: log in with the real App (callback URL and client secret), see the notes below. Then "Phase 5 done" |
 | 6 | Frontend pages | Not started | - |
 | 7 | Quality: more tests, eval set, load test | Not started | - |
 | 8 | Deploy, README, demo | Not started | Run migrations before starting the app, readiness check, shutdown grace period |
@@ -76,6 +76,24 @@ A phase is finished only when the developer says "Phase N done".
 - [ ] Live test: a real pull request, a real model call, a review on the pull request (needs `ANTHROPIC_API_KEY`; costs a few cents)
 - [ ] Developer says "Phase 4 done", then merge into main
 
+## Phase 5 checklist
+
+- [x] Tables and migration: users, sessions, installations, installation members, repositories, feedback
+- [x] Login with GitHub (web flow with `state` and PKCE); the GitHub token is thrown away, a random session token is kept as a hash
+- [x] Sessions in an HttpOnly, SameSite=Lax cookie; logout; `/me`
+- [x] CSRF: every request that changes something must come from the dashboard's address; CORS only for that address
+- [x] Tenant scoping: every query starts from the person's installation memberships; someone else's data answers "not found"
+- [x] Installations, repositories and their settings (monthly cost cap, ignore paths, minimum severity, notes for the reviewer, on/off)
+- [x] Reviews: list (filters, cursor pages), detail with findings and votes, re-run, thumbs up/down
+- [x] Live feed of review changes (SSE, polling the database; no Redis)
+- [x] Usage: summary and daily numbers, with unpriced reviews counted
+- [x] Admin (operators only): webhook log, replay, dead-letter list and retry, cost cap of any installation
+- [x] The review honours the repository's settings and the installation's monthly cap, and stops for suspended or removed installations
+- [x] Open decisions 1 (done in Phase 4, endpoint now) and 4 (admin role and payload leakage)
+- [x] Tests (offline, real Postgres): login, sessions, CSRF, isolation between tenants, every endpoint, the live feed; each rule checked by breaking the code
+- [ ] Live test: log in with the real GitHub App (needs the Callback URL and a client secret, see docs/github-app-setup.md)
+- [ ] Developer says "Phase 5 done", then merge into main
+
 ## Changes to the plan
 
 - GitHub App registration and the tunnel move from Phase 0 to just before Phase 3.
@@ -90,6 +108,8 @@ A phase is finished only when the developer says "Phase N done".
 - Phase 4 keys a review by repository name and installation id instead of a `repository_id` link, because the `repositories` and `installations` tables belong to Phase 5. Phase 5 adds the link.
 - The per-installation monthly cost cap needs the `installations` table, so it moves to Phase 5. Phase 4 has the per-pull-request budget only.
 - Phase 3's live test was not run on its own; it is combined with Phase 4's (one real pull request tests both).
+- Phase 5 added `reviews.repository_id` and `reviews.updated_at` (the live feed and the usage numbers need it). Older reviews have no repository link and still show up, because they are scoped by installation.
+- Phase 5 started before "Phase 4 done" was said: the developer asked for it directly.
 
 ## Notes for later phases
 
@@ -126,3 +146,15 @@ Weak spots seen during Phase 2 and left alone on purpose.
 - If a review is re-run for the same commit (Phase 5's rerun button), it reuses the same row; see the blueprint's section 11.
 - The Anthropic key is passed only to the worker container. The API container never sees it.
 - Unreviewed: very large pull requests are cut to the budget; the review text says which files were left out.
+
+## Notes from Phase 5
+
+- **Roles are coarse.** A person is "owner" of an installation only when it is on their own GitHub account. Organisation installations make everyone a "member", because GitHub's list of installations does not say who administers an organisation. Members can read and re-run; only owners change settings. For organisations the operator changes the cost cap (`PATCH /api/v1/admin/installations/{id}/settings`). Repository settings of an organisation cannot be changed yet. Fix idea: ask GitHub for the person's organisation role at login.
+- **Memberships are refreshed at login only.** Someone who loses access on GitHub keeps seeing the data until their session ends (7 days) or they log in again. Fix idea: re-read memberships now and then, or shorten the session.
+- **Cost accounting by day.** A review counts on the day it last changed. A re-run moves the whole review (with its earlier cost) to the new day, so "spent this month" can count a re-run's earlier cost again if the first run was in an earlier month. The cap is therefore a little strict, never loose.
+- **Cap check is before the review.** A review that starts under the cap may end over it by its own cost (about a cent). Skipped reviews can be re-run after the cap is raised.
+- **The live feed polls the database every 2 seconds** per open page. Fine for a few people; it is the first thing to replace (Postgres LISTEN/NOTIFY) if many pages are open. Cloudflare quick tunnels do not carry event streams, so the feed cannot be tried through one.
+- **No rate limit on the API** itself yet. Re-run is guarded (one run at a time), but a logged-in member could still click it for every finished review. Each run costs money and is subject to the monthly cap.
+- **Sessions are not rotated** and there is no "log out everywhere".
+- **The webhook log keeps payloads forever** (they contain repository names and PR titles of every tenant). Only operators can read them. A retention rule belongs to Phase 8.
+- `/docs` and `/openapi.json` are public (they only describe the API). Switch them off in production if unwanted.

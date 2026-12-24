@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from app.core.config import get_settings
-from app.db.models import Base, Job, Review, WebhookEvent
+from app.db.models import Base, Installation, Job, Repository, Review, WebhookEvent
 from app.db.session import get_engine
 from app.llm.anthropic_provider import AnthropicReviewer
 from app.llm.base import (
@@ -500,7 +500,7 @@ class FakeModel:
         self.error = error
         self.calls = []
 
-    async def review(self, files):
+    async def review(self, files, instructions=""):
         self.calls.append(files)
         if self.error:
             raise self.error
@@ -617,6 +617,62 @@ async def test_a_failed_model_call_is_retried_later_and_posts_nothing(
     assert job.status == "queued" and job.attempts == 1
     assert "overloaded" in job.last_error
     assert github.posted_reviews() == []
+
+
+def full_pull_request_event() -> dict:
+    return pull_request_event(
+        repository={
+            "id": 555,
+            "full_name": "octo/repo",
+            "owner": {"login": "octo", "type": "User"},
+        }
+    )
+
+
+async def test_the_review_job_records_the_tenant_and_links_the_review_to_the_repository(
+    queue_db, fake_github, fake_model
+):
+    fake_github(FakeGitHub())
+    fake_model()
+
+    await run_review_job(queue_db, full_pull_request_event())
+
+    async with AsyncSession(queue_db) as session:
+        review = await session.scalar(select(Review))
+        repository = await session.scalar(select(Repository))
+        installation = await session.scalar(select(Installation))
+    assert (installation.github_installation_id, installation.account_login) == (4242, "octo")
+    assert repository.full_name == "octo/repo" and repository.installation_id == installation.id
+    assert review.repository_id == repository.id and review.status == "done"
+
+
+async def test_a_repository_switched_off_in_the_dashboard_is_not_reviewed(
+    queue_db, fake_github, fake_model
+):
+    github = fake_github(FakeGitHub())
+    model = fake_model()
+    async with AsyncSession(queue_db, expire_on_commit=False) as session:
+        installation = Installation(
+            github_installation_id=4242, account_login="octo", account_type="User"
+        )
+        session.add(installation)
+        await session.flush()
+        session.add(
+            Repository(
+                installation_id=installation.id,
+                github_repo_id=555,
+                full_name="octo/repo",
+                enabled=False,
+            )
+        )
+        await session.commit()
+
+    await run_review_job(queue_db, full_pull_request_event())
+
+    assert github.requests == [] and model.calls == []
+    async with AsyncSession(queue_db) as session:
+        review = await session.scalar(select(Review))
+    assert review.status == "skipped" and "switched off" in review.error
 
 
 async def test_the_review_job_passes_the_limits_from_the_settings_to_the_engine(
