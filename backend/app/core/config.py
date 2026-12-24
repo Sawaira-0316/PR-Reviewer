@@ -23,6 +23,17 @@ class Settings(BaseSettings):
     github_app_client_id: str | None = None
     github_private_key_path: Path | None = None
 
+    # Login with GitHub (Phase 5). The App's client secret is shown once on its settings page.
+    # Without it the API works but nobody can log in.
+    github_app_client_secret: SecretStr | None = None
+    # Where this API is reached from outside (the callback address is built from it), and where
+    # the web page that calls it lives. The second one is the only site allowed to send requests.
+    public_base_url: str = "http://localhost:8000"
+    frontend_origin: str = "http://localhost:5173"
+    # GitHub logins of the people who run this service, separated by commas.
+    admin_github_logins: str = ""
+    session_days: int = Field(default=7, ge=1, le=30)
+
     # The model that writes the reviews. Without a key the worker still runs, but skips reviews.
     anthropic_api_key: SecretStr | None = None
     # A small, cheap model, as the blueprint says. Change it here to compare models.
@@ -34,7 +45,11 @@ class Settings(BaseSettings):
     review_min_severity: Literal["low", "medium", "high"] = "low"
 
     @field_validator(
-        "github_app_client_id", "github_private_key_path", "anthropic_api_key", mode="before"
+        "github_app_client_id",
+        "github_private_key_path",
+        "anthropic_api_key",
+        "github_app_client_secret",
+        mode="before",
     )
     @classmethod
     def empty_means_not_set(cls, value: Any) -> Any:
@@ -52,6 +67,21 @@ class Settings(BaseSettings):
     @property
     def github_app_configured(self) -> bool:
         return self.github_app_client_id is not None
+
+    @property
+    def login_configured(self) -> bool:
+        return self.github_app_client_id is not None and self.github_app_client_secret is not None
+
+    @property
+    def admin_logins(self) -> set[str]:
+        return {
+            name.strip().lower() for name in self.admin_github_logins.split(",") if name.strip()
+        }
+
+    @property
+    def cookie_secure(self) -> bool:
+        """Cookies only travel over https, except on a developer's own computer."""
+        return self.public_base_url.startswith("https://")
 
     @property
     def review_configured(self) -> bool:

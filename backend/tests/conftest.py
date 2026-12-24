@@ -75,3 +75,110 @@ async def db_session() -> AsyncIterator[AsyncSession]:
             await transaction.rollback()
     finally:
         await engine.dispose()
+
+
+# --- the HTTP API --------------------------------------------------------------------------
+
+DASHBOARD = "http://dashboard.test"
+
+
+class FakeGitHubLogin:
+    """Stands in for github.com and api.github.com during a login. Records what was asked."""
+
+    def __init__(self):
+        self.user = {"id": 5001, "login": "alice", "avatar_url": "https://avatars.test/alice"}
+        self.installations = [
+            {"id": 7001, "account": {"login": "alice", "type": "User", "id": 5001}},
+        ]
+        self.token_response = {"access_token": "ghu_faketoken", "token_type": "bearer"}
+        self.token_status = 200
+        self.requests = []
+
+    def __call__(self, request):
+        import httpx
+
+        self.requests.append(request)
+        path = request.url.path
+        if request.url.host == "github.com" and path == "/login/oauth/access_token":
+            return httpx.Response(self.token_status, json=self.token_response)
+        if path == "/user":
+            return httpx.Response(200, json=self.user)
+        if path == "/user/installations":
+            page = int(request.url.params.get("page", "1"))
+            per_page = int(request.url.params.get("per_page", "30"))
+            chunk = self.installations[(page - 1) * per_page : page * per_page]
+            return httpx.Response(
+                200, json={"total_count": len(self.installations), "installations": chunk}
+            )
+        return httpx.Response(404, json={"message": "unexpected"})
+
+
+class KeepOpen:
+    """Lets code that does `async with factory() as session` use the test session, unclosed."""
+
+    def __init__(self, session):
+        self.session = session
+
+    async def __aenter__(self):
+        return self.session
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+@pytest.fixture
+async def api(db_session, monkeypatch):
+    """A client for the real app, wired to the test database and a fake GitHub.
+
+    Requests carry the dashboard's address as their Origin, like a browser would.
+    """
+    import httpx
+
+    from app.api.deps import get_http_client
+    from app.api.reviews import get_session_factory
+    from app.core.config import get_settings
+    from app.db.session import get_session
+    from app.main import app
+
+    for name, value in {
+        "DATABASE_URL": "postgresql+asyncpg://unused:unused@localhost/unused",
+        "GITHUB_WEBHOOK_SECRET": "fake-webhook-secret-for-tests-only",
+        "GITHUB_APP_CLIENT_ID": "Iv23fake",
+        "GITHUB_PRIVATE_KEY_PATH": "/does/not/matter",
+        "GITHUB_APP_CLIENT_SECRET": "fake-client-secret",
+        "PUBLIC_BASE_URL": "http://test",
+        "FRONTEND_ORIGIN": DASHBOARD,
+        "ADMIN_GITHUB_LOGINS": "operator",
+    }.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+
+    github = FakeGitHubLogin()
+    github_http = httpx.AsyncClient(transport=httpx.MockTransport(github))
+
+    async def fake_http():
+        yield github_http
+
+    app.dependency_overrides[get_session] = lambda: db_session
+    app.dependency_overrides[get_http_client] = fake_http
+    app.dependency_overrides[get_session_factory] = lambda: lambda: KeepOpen(db_session)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test", headers={"Origin": DASHBOARD}
+    ) as client:
+        client.github = github
+        yield client
+    await github_http.aclose()
+    app.dependency_overrides.clear()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def login(api, db_session):
+    """`await login(user)` makes `api` act as that person."""
+    from factories import login_token
+
+    async def do_login(user):
+        api.cookies.set("session", await login_token(db_session, user))
+
+    return do_login
