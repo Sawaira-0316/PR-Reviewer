@@ -11,7 +11,7 @@ A phase is finished only when the developer says "Phase N done".
 | 3 | GitHub client | Done, merged. Live test with real GitHub still open | The App is registered and has a private key, but is not installed on a repository yet. Live test (docs/github-app-setup.md) is combined with Phase 4's |
 | 4 | Review engine | Done, merged. Live test with a real model still open | Needs an Anthropic key, the App installed on a test repository, and a tunnel (docs/github-app-setup.md) |
 | 5 | Auth and tenant API | Code complete, not merged | Live test: log in with the real App (callback URL and client secret), see the notes below. Then "Phase 5 done" |
-| 6 | Frontend pages | Not started | - |
+| 6 | Frontend pages | Code complete, not merged | Try it in a browser with the real login (needs the Callback URL and client secret), then "Phase 6 done" |
 | 7 | Quality: more tests, eval set, load test | Not started | - |
 | 8 | Deploy, README, demo | Not started | Run migrations before starting the app, readiness check, shutdown grace period |
 
@@ -94,6 +94,20 @@ A phase is finished only when the developer says "Phase N done".
 - [ ] Live test: log in with the real GitHub App (needs the Callback URL and a client secret, see docs/github-app-setup.md)
 - [ ] Developer says "Phase 5 done", then merge into main
 
+## Phase 6 checklist
+
+- [x] React + TypeScript + Vite project in `frontend/` (TanStack Query, Tailwind, Recharts, React Router)
+- [x] Login page, login guard on every other page, logout that forgets everything held in memory
+- [x] Reviews: live list (Server-Sent Events), status and repository filters, "load more"
+- [x] Review detail: findings by file, thumbs up/down, review again, link to the pull request on GitHub
+- [x] Repositories: monthly limit with a usage bar, reviews on/off, repository settings page
+- [x] Usage and cost: totals, two daily charts, the same numbers as a table for screen readers
+- [x] Operator page: webhook events (payload only on request), replay, dead letters and retry
+- [x] Tests (Vitest, Testing Library, a fake backend): every page, the API client, the live feed, the login guard
+- [x] CI runs typecheck, tests and build for the frontend
+- [ ] Try the pages in a real browser against the real API with the real login
+- [ ] Developer says "Phase 6 done", then merge into main
+
 ## Changes to the plan
 
 - GitHub App registration and the tunnel move from Phase 0 to just before Phase 3.
@@ -158,3 +172,14 @@ Weak spots seen during Phase 2 and left alone on purpose.
 - **Sessions are not rotated** and there is no "log out everywhere".
 - **The webhook log keeps payloads forever** (they contain repository names and PR titles of every tenant). Only operators can read them. A retention rule belongs to Phase 8.
 - `/docs` and `/openapi.json` are public (they only describe the API). Switch them off in production if unwanted.
+
+## Notes from Phase 6
+
+- **The pages were tested against a fake API, not against the real one.** A mistake in how the real API and the pages fit together (a field name, a cookie) would only show in a browser. That is the live test.
+- **The review page has no diff.** The API does not store the diff and the API container has no GitHub key. The page links to the pull request on GitHub, where the comments sit next to the code. Showing the diff here would need a new endpoint that reads it from GitHub with the App's key.
+- **Only the cost limit of an installation and the settings of a repository can be changed**, and only by an owner. The operator's override of an organisation's limit (`PATCH /api/v1/admin/installations/{id}/settings`) has no button yet.
+- **No code splitting except the Usage page** (the charts library is big). The main script is about 325 kB before compression (100 kB gzipped); the Usage page adds 415 kB when opened.
+- **The live feed cannot be tried through a Cloudflare quick tunnel** (it does not carry event streams). Use `localhost`.
+- **Vitest's default worker pool (`forks`) timed out on Windows**, so the config uses `threads`. If tests hang on another machine, check `pool` in `vite.config.ts`.
+- **Mobile layout was not designed**; the tables scroll sideways on narrow screens.
+- **No Dockerfile for the frontend yet**: running it in production (static files behind the API's domain, or a CDN) is a Phase 8 decision. If the dashboard and the API end up on different addresses, set `VITE_API_BASE` when building and `FRONTEND_ORIGIN` for the API.
