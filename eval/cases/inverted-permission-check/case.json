@@ -1,0 +1,12 @@
+{
+  "title": "The admin check is the wrong way round",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/permissions.py",
+      "line_text": "if not user.is_admin:",
+      "category": "security",
+      "note": "inverted condition: everyone except admins may delete projects"
+    }
+  ]
+}

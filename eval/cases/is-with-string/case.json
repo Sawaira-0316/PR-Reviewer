@@ -1,0 +1,12 @@
+{
+  "title": "A string is compared with `is` instead of `==`",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/status.py",
+      "line_text": "return state is \"ok\"",
+      "category": "bug",
+      "note": "`is` compares identity, not value: a string equal to 'ok' can still give False"
+    }
+  ]
+}

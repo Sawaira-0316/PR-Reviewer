@@ -1,0 +1,5 @@
+{
+  "title": "A secret is compared in constant time and read from the environment",
+  "kind": "clean",
+  "bugs": []
+}

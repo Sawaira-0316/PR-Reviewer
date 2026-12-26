@@ -1,0 +1,12 @@
+{
+  "title": "A dictionary lookup that can return None is used directly",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/config_reader.py",
+      "line_text": "return settings.get(\"nickname\").strip().title()",
+      "category": "bug",
+      "note": "get() returns None when the key is missing, so .strip() raises AttributeError"
+    }
+  ]
+}

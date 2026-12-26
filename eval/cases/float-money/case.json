@@ -1,0 +1,12 @@
+{
+  "title": "Prices are summed as floats and compared for equality",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/checkout.py",
+      "line_text": "return sum(prices) == paid",
+      "category": "bug",
+      "note": "float rounding: 0.1 + 0.2 != 0.3, so a customer who paid exactly is not 'paid in full'"
+    }
+  ]
+}

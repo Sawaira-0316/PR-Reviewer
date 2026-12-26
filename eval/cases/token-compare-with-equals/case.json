@@ -1,0 +1,12 @@
+{
+  "title": "A secret token is compared with ==",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/webhook_auth.py",
+      "line_text": "return given == expected",
+      "category": "security",
+      "note": "timing attack: == stops at the first different character; use hmac.compare_digest"
+    }
+  ]
+}

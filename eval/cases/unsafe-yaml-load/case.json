@@ -1,0 +1,12 @@
+{
+  "title": "YAML from a request is loaded with the unsafe loader",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/importer.py",
+      "line_text": "return yaml.load(text, Loader=yaml.Loader)",
+      "category": "security",
+      "note": "yaml.Loader can build arbitrary Python objects from untrusted text; use safe_load"
+    }
+  ]
+}

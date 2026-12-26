@@ -1,0 +1,12 @@
+{
+  "title": "A file is opened and never closed, even on errors",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/report.py",
+      "line_text": "f = open(path)",
+      "category": "bug",
+      "note": "the file is never closed (and stays open if json.load raises); use a with block"
+    }
+  ]
+}

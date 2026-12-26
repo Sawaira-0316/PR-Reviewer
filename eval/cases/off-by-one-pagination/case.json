@@ -1,0 +1,12 @@
+{
+  "title": "Pagination skips the last item of every page",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/pages.py",
+      "line_text": "return items[start : start + size - 1]",
+      "category": "bug",
+      "note": "off by one: each page has size-1 items, so one item per page is never shown"
+    }
+  ]
+}

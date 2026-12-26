@@ -1,0 +1,12 @@
+{
+  "title": "A comment is written into the page with innerHTML",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "web/comments.js",
+      "line_text": "item.innerHTML = \"<b>\" + comment.author + \"</b>: \" + comment.text;",
+      "category": "security",
+      "note": "XSS: user-written author and text are inserted as HTML"
+    }
+  ]
+}

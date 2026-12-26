@@ -1,0 +1,12 @@
+{
+  "title": "A download endpoint joins a user-supplied file name to a folder",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/files.py",
+      "line_text": "path = UPLOADS / filename",
+      "category": "security",
+      "note": "path traversal: filename like ../../etc/passwd leaves the uploads folder"
+    }
+  ]
+}
