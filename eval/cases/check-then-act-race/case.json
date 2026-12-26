@@ -1,0 +1,12 @@
+{
+  "title": "A balance is checked and then changed in separate steps without a lock",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/wallet.py",
+      "line_text": "self.balance -= amount",
+      "category": "bug",
+      "note": "race condition: two withdrawals can both pass the check before either subtracts"
+    }
+  ]
+}

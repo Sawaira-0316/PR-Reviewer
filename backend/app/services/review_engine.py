@@ -213,7 +213,7 @@ async def _analyze(
         model = result.model
         if result.output.summary.strip():
             summaries.append(result.output.summary.strip())
-        problems += _check_findings(result.output.findings, chunk)
+        problems += check_findings(result.output.findings, chunk)
 
     # Added to what earlier runs of the same commit already cost (a re-run).
     run_cost = compute_cost(model, tokens_in, tokens_out) if model else None
@@ -235,7 +235,7 @@ async def _analyze(
         await session.commit()
         return
 
-    kept = _choose(problems, limits)
+    kept = choose_findings(problems, limits)
     review.summary = neutralize(" ".join(summaries))[:MAX_SUMMARY] or None
     for problem, inline in kept:
         session.add(
@@ -262,7 +262,7 @@ async def _analyze(
     )
 
 
-def _check_findings(
+def check_findings(
     findings: list[FoundProblem], chunk: list[DiffFile]
 ) -> list[tuple[FoundProblem, bool]]:
     """Keep only findings about files the model was really shown.
@@ -281,7 +281,7 @@ def _check_findings(
     return checked
 
 
-def _choose(
+def choose_findings(
     problems: list[tuple[FoundProblem, bool]], limits: EngineLimits
 ) -> list[tuple[FoundProblem, bool]]:
     """Remove repeats and weak findings, put the most important first, and apply the cap."""

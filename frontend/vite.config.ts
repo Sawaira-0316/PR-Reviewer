@@ -18,6 +18,14 @@ export default defineConfig({
     globals: true,
     setupFiles: "./src/test/setup.ts",
     css: false,
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/main.tsx", "src/**/*.d.ts"],
+      reporter: ["text-summary", "text"],
+      // Measured 2026-12-26: 97% statements, 94% branches. CI fails below these.
+      thresholds: { statements: 90, branches: 85, functions: 90, lines: 90 },
+    },
     // The machine can be busy (many test files start at once): give each test room.
     testTimeout: 20000,
   },

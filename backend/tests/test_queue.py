@@ -484,7 +484,11 @@ async def test_a_failed_job_waits_as_long_as_it_was_told_to(db_session, asked, s
     await db_session.commit()
     await db_session.refresh(job)
 
-    wait = (job.run_at - datetime.now(UTC)).total_seconds()
+    # Measured with the database's own clock: both times come from the same transaction, so the
+    # answer is exact and does not depend on how busy the computer was between the two lines.
+    wait = (
+        await db_session.scalar(select(Job.run_at - func.now()).where(Job.id == job.id))
+    ).total_seconds()
     assert job.status == "queued"
     assert shortest <= wait <= longest
 

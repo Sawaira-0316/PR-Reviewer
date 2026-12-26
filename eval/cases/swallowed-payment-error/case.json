@@ -1,0 +1,12 @@
+{
+  "title": "Every error while charging a card is silently ignored",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/payments.py",
+      "line_text": "pass",
+      "category": "bug",
+      "note": "the error is swallowed and the function still returns True, so a failed charge looks paid"
+    }
+  ]
+}

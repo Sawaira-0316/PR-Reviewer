@@ -1,0 +1,12 @@
+{
+  "title": "A function uses a list as a default argument and appends to it",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/cart.py",
+      "line_text": "def add_to_cart(item, items=[]):",
+      "category": "bug",
+      "note": "mutable default argument: every call without items shares one list"
+    }
+  ]
+}

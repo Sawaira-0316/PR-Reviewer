@@ -1,0 +1,12 @@
+{
+  "title": "A search endpoint builds its SQL query with an f-string",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/users.py",
+      "line_text": "query = f\"SELECT id, name FROM users WHERE name LIKE '%{name}%'\"",
+      "category": "security",
+      "note": "SQL injection: user input is put into the query text"
+    }
+  ]
+}

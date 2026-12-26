@@ -12,7 +12,7 @@ A phase is finished only when the developer says "Phase N done".
 | 4 | Review engine | Done, merged. Live test with a real model still open | Needs an Anthropic key, the App installed on a test repository, and a tunnel (docs/github-app-setup.md) |
 | 5 | Auth and tenant API | Code complete, not merged | Live test: log in with the real App (callback URL and client secret), see the notes below. Then "Phase 5 done" |
 | 6 | Frontend pages | Code complete, not merged | Try it in a browser with the real login (needs the Callback URL and client secret), then "Phase 6 done" |
-| 7 | Quality: more tests, eval set, load test | Not started | - |
+| 7 | Quality: more tests, eval set, load test | Code complete, not merged | A live eval run with an Anthropic key gives the first quality numbers; then "Phase 7 done" |
 | 8 | Deploy, README, demo | Not started | Run migrations before starting the app, readiness check, shutdown grace period |
 
 ## Phase 0 checklist
@@ -108,6 +108,19 @@ A phase is finished only when the developer says "Phase N done".
 - [ ] Try the pages in a real browser against the real API with the real login
 - [ ] Developer says "Phase 6 done", then merge into main
 
+## Phase 7 checklist
+
+- [x] Backend coverage measured with branch coverage and the greenlet setting: 98%; CI fails below 95%
+- [x] Frontend coverage: 97% statements, 94% branches; CI fails below 90% / 85%
+- [x] Eval set: 26 labeled pull requests (17 real problems, 3 with a prompt-injection trick, 6 clean changes)
+- [x] Scorer: precision, recall, F1, category accuracy, false alarm rate, tricked-diff resistance, latency and cost
+- [x] `scripts/run_eval.py`: live run (asks before spending), recording, free replay, minimum thresholds with an exit code
+- [x] CI gate that replays a committed baseline against committed thresholds (waits until both exist)
+- [x] Load test script and measured numbers for webhook intake and the job queue (docs/quality.md)
+- [x] Tests for all of the above; each rule checked by breaking the code and watching a test fail
+- [ ] Live eval run with a real model (needs an Anthropic key) and a committed baseline and thresholds
+- [ ] Developer says "Phase 7 done", then merge into main
+
 ## Changes to the plan
 
 - GitHub App registration and the tunnel move from Phase 0 to just before Phase 3.
@@ -183,3 +196,13 @@ Weak spots seen during Phase 2 and left alone on purpose.
 - **Vitest's default worker pool (`forks`) timed out on Windows**, so the config uses `threads`. If tests hang on another machine, check `pool` in `vite.config.ts`.
 - **Mobile layout was not designed**; the tables scroll sideways on narrow screens.
 - **No Dockerfile for the frontend yet**: running it in production (static files behind the API's domain, or a CDN) is a Phase 8 decision. If the dashboard and the API end up on different addresses, set `VITE_API_BASE` when building and `FRONTEND_ORIGIN` for the API.
+
+## Notes from Phase 7
+
+- **There are no reviewer-quality numbers yet.** The eval harness is built and tested, but nobody has run it against the real model. Until that happens, "how good is the bot" is unmeasured.
+- **The 26 cases were written and labeled by the same author who built the reviewer.** They are a sanity check, not a benchmark. Collecting real pull requests (with the repository owner's permission) and having a second person label them is the way to a trustworthy number.
+- **The CI eval gate replays a recording, so it cannot see a worse prompt.** Compare a fresh live run with the previous table before changing the prompt or the model.
+- **The load numbers come from one laptop with everything on it.** They show the shape (throughput falls as concurrency rises; no job is ever taken twice), not capacity. The reason throughput falls was not investigated.
+- **Possible follow-ups from the load test**: a bulk insert for the queue, a bigger connection pool, and finding out where the time goes in a webhook request (the handler takes about 10 ms of work per request on this machine).
+- **Mutation checks are manual.** An automated tool (for example `mutmut`) would run them in CI; it was not added because a run takes many minutes on this machine.
+- **No dependency vulnerability scan in CI** (`npm audit`, `pip-audit`); advisories appear without any code change, so a blocking check would fail builds at random. A scheduled, non-blocking report would suit better.

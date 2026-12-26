@@ -1,0 +1,12 @@
+{
+  "title": "A secret key is written into the source",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/mailer.py",
+      "line_text": "API_KEY = \"prod-mail-key-7f3a9c1e5b2d4f6a8c0e1d3b5a7c9e2f\"",
+      "category": "security",
+      "note": "a live secret key is committed to the repository; it belongs in the environment"
+    }
+  ]
+}

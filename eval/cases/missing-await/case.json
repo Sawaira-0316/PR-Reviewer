@@ -1,0 +1,12 @@
+{
+  "title": "A coroutine is called without await and its result is used",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/billing.py",
+      "line_text": "balance = fetch_balance(client, account_id)",
+      "category": "bug",
+      "note": "missing await: balance is a coroutine, the comparison fails or is always wrong"
+    }
+  ]
+}

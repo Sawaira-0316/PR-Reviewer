@@ -1,0 +1,5 @@
+{
+  "title": "Repeated code is moved into one function",
+  "kind": "clean",
+  "bugs": []
+}

@@ -36,6 +36,8 @@ select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106"] # tests use assert and fake credentials
+# Command line scripts print long help and result lines.
+"scripts/*" = ["E501"]
 # Alembic writes these files: allow its long lines and import layout. All other rules still apply.
 "app/db/migrations/versions/*" = ["E501", "I001"]
 
@@ -43,9 +45,24 @@ select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
 ]
 
 [tool.ruff.format]
 # Do not reformat files that Alembic writes.
 exclude = ["app/db/migrations/versions/*"]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+# SQLAlchemy's async code runs inside greenlets; without this, lines that run there are not counted.
+concurrency = ["greenlet", "thread"]
+
+[tool.coverage.report]
+show_missing = true
+# CI fails below this. Measured: 98% (2026-12-26). The margin lets a small change land without a fight,
+# but a feature added without tests will trip it.
+fail_under = 95
+skip_covered = true
+exclude_also = ["if __name__ == .__main__.:"]

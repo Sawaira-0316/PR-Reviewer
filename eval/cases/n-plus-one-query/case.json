@@ -1,0 +1,12 @@
+{
+  "title": "A query runs inside a loop, once per order",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "app/orders.py",
+      "line_text": "\"SELECT SUM(price * quantity) FROM order_lines WHERE order_id = ?\", (order_id,)",
+      "category": "performance",
+      "note": "N+1: one query per order; a single GROUP BY query would do"
+    }
+  ]
+}

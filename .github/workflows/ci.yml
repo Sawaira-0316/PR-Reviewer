@@ -49,10 +49,22 @@ jobs:
       - name: Run tests (none may be skipped)
         shell: bash
         run: |
-          uv run pytest -rs | tee pytest.log
+          uv run pytest -rs --cov | tee pytest.log
           if grep -q '^SKIPPED' pytest.log; then
             echo "::error::Some tests were skipped. Is the test database reachable?"
             exit 1
+          fi
+      # Agreed minimums for the reviewer's quality. This replays a recorded run (it does not call
+      # the model), so it guards the scoring and the agreed numbers, not a change of prompt or model.
+      # It starts working once a baseline recording and thresholds are committed (see eval/README.md).
+      - name: Eval gate
+        shell: bash
+        run: |
+          if [ -f ../eval/recorded/baseline.json ] && [ -f ../eval/thresholds.json ]; then
+            uv run python scripts/run_eval.py --provider replay \
+              --recorded ../eval/recorded/baseline.json --thresholds ../eval/thresholds.json
+          else
+            echo "No committed eval baseline yet: gate skipped. See eval/README.md."
           fi
 
   build:
@@ -77,4 +89,4 @@ jobs:
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD/frontend":/app -w /app node:24-slim \
-            sh -c "npm ci && npm run typecheck && npm test && npm run build"
+            sh -c "npm ci && npm run typecheck && npm run coverage && npm run build"

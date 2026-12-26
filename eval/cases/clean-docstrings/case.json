@@ -1,0 +1,5 @@
+{
+  "title": "Docstrings and type hints are added, behaviour stays the same",
+  "kind": "clean",
+  "bugs": []
+}
