@@ -183,3 +183,18 @@ async def test_an_odd_list_of_installations_is_an_error(body):
 async def test_no_installations_is_an_empty_list():
     async with client_for(lambda r: httpx.Response(200, json={"installations": []})) as http:
         assert await github_oauth.fetch_installations(http, "ghu_abc") == []
+
+
+async def test_a_dead_network_while_reading_the_user_is_a_login_error():
+    def unreachable(request):
+        raise httpx.ConnectTimeout("too slow")
+
+    async with client_for(unreachable) as http:
+        with pytest.raises(OAuthError, match="Could not reach GitHub"):
+            await github_oauth.fetch_user(http, "ghu_abc")
+
+
+async def test_an_answer_that_is_not_json_while_reading_the_user_is_a_login_error():
+    async with client_for(lambda r: httpx.Response(200, text="<html>")) as http:
+        with pytest.raises(OAuthError, match="could not be understood"):
+            await github_oauth.fetch_user(http, "ghu_abc")
