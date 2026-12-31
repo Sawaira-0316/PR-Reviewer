@@ -1,92 +1,106 @@
 # AI PR Reviewer
 
-A GitHub App that reviews pull requests with an LLM. It only comments and suggests; it never edits code,
-approves or merges anything.
+A GitHub App that reviews pull requests with an LLM. When a pull request is opened or updated, it reads the
+changed files, asks a Claude model for problems, and posts **one review** on the pull request: a summary and
+inline comments. It only comments and suggests. It never edits code, approves or merges anything.
 
-**Status: Phase 3 of 8 (GitHub client).** The app receives GitHub webhooks, queues the work in Postgres,
-and a worker can log in as the GitHub App and read a pull request's files. It does **not** call an LLM yet;
-that is Phase 4. The full plan is in [docs/pr-reviewer-v1-blueprint.md](docs/pr-reviewer-v1-blueprint.md) and
-the current checklist is in [docs/progress.md](docs/progress.md).
+There is also a web dashboard (reviews, repositories and their settings, usage and cost, operator tools) and a
+login with GitHub that shows each person only their own accounts.
+
+## Status
+
+| Phase | What | Code | Tried for real? |
+|---|---|---|---|
+| 0 | Project setup, Docker, CI | Done | Yes |
+| 1 | Webhook ingest: signature check, replay protection | Done | Yes |
+| 2 | Postgres job queue and worker | Done | Yes |
+| 3 | GitHub App login and GitHub client | On `main` | **Not yet** |
+| 4 | Review engine: model, findings, one review per commit | On `main` | **Not yet** |
+| 5 | Login with GitHub, tenant-scoped API, live feed | On `main` | **Not yet** |
+| 6 | Dashboard (React) | On `main` | **Not yet** |
+| 7 | Quality: coverage gates, eval set, load test | On `main` | Load test yes; eval **not yet** |
+| 8 | Deploy, demo | Not started | - |
+
+"Not yet" means the code is tested against fakes (a fake GitHub, a fake model, a fake API) and has never run
+against the real GitHub App, the real model or a real browser login. **There is no measured review quality yet**,
+because that needs one run with an Anthropic key. Details and the open items are in
+[docs/progress.md](docs/progress.md); the full plan is in
+[docs/pr-reviewer-v1-blueprint.md](docs/pr-reviewer-v1-blueprint.md).
 
 ## How it works
 
 ```
-GitHub ──webhook──▶ API (FastAPI) ──▶ Postgres ◀── Worker
-                     checks signature   events +      takes one job at a time,
-                     saves event + job  jobs queue    talks to GitHub
+GitHub ──webhook──▶ API (FastAPI) ──▶ Postgres ◀── Worker ──▶ GitHub (read files, post review)
+                    verify signature   events,     takes one      │
+                    save event + job   jobs,       job at a       └──▶ Claude (find problems)
+                    in one transaction reviews,    time
+                                       findings
+Browser ──▶ Dashboard (React) ──▶ API /api/v1  (login cookie, scoped to your installations)
 ```
 
-1. GitHub sends a `pull_request` webhook to `POST /webhooks/github`.
-2. The API checks the HMAC-SHA256 signature on the raw body, rejects replays (same delivery id or same body),
-   and saves the event and its job in one transaction.
-3. The worker takes a job from Postgres (`FOR UPDATE SKIP LOCKED`, so two workers never get the same job).
-   Failed jobs are retried with a growing delay and become `dead` after 5 attempts. A worker that goes quiet
-   for 2 minutes loses its job to another worker.
-4. For a review job the worker logs in as the GitHub App (a short-lived JWT signed with the private key, swapped
-   for a one-hour installation token), reads the pull request's files, and (only when switched on for testing)
-   posts a comment. If GitHub rate limits it, the job waits as long as GitHub asked.
+1. GitHub sends a `pull_request` webhook to `POST /webhooks/github`. The API checks the HMAC-SHA256 signature on
+   the raw body, rejects replays (same delivery id or same body), and saves the event and its job in one
+   transaction.
+2. A worker takes the job from Postgres (`FOR UPDATE SKIP LOCKED`, so two workers never get the same job). A failed
+   job is retried with a growing delay and is `dead` after 5 attempts; a worker that goes quiet for 2 minutes
+   loses its job.
+3. The worker logs in as the GitHub App (a short-lived JWT, swapped for a one-hour installation token), reads the
+   changed files, drops lock files and generated code, and groups the rest into size-limited chunks.
+4. Each chunk goes to the model, which must answer in a fixed JSON shape. The answer is checked again: findings
+   about files the model was never shown are dropped, comments on lines outside the diff go into the review text,
+   and the list is de-duplicated, ranked and capped.
+5. One review is posted. A hidden marker in its text lets a retry find it after a crash instead of posting a second
+   one, so a commit is reviewed once.
+6. Tokens and cost are saved per review. A repository can be switched off or tuned, and an installation can have a
+   monthly cost limit; either one makes the review skip.
 
-There is no Redis: Postgres is the queue.
-
-## What exists today
-
-| Phase | What | State |
-|---|---|---|
-| 0 | Project setup, Docker, CI | Done |
-| 1 | Webhook ingest with signature check and replay protection | Done |
-| 2 | Postgres job queue and worker | Done |
-| 3 | GitHub App login and GitHub client | Code complete, live test pending |
-| 4 to 8 | AI review, login and tenant API, frontend, quality, deploy | Not started |
-
-## Project layout
-
-| Folder | Contents |
-|---|---|
-| `backend/app/api` | HTTP routes (`/healthz`, `/webhooks/github`) |
-| `backend/app/core` | Settings and the signature check |
-| `backend/app/db` | Tables, sessions and Alembic migrations |
-| `backend/app/queue` | Job queue: enqueue, claim, retry, heartbeat |
-| `backend/app/services` | Webhook ingest, GitHub login, GitHub client, event parsing |
-| `backend/app/workers` | The worker loop and job handlers |
-| `backend/tests` | Tests that run against a real Postgres |
-| `docs` | Blueprint, progress notes, GitHub App setup guide |
-| `deploy` | Placeholder for the optional private key secret |
+There is no Redis: Postgres is the queue. The code in a pull request is treated as hostile input: the model is
+told it is data, it is wrapped in markers that change on every request, and the output is validated.
 
 ## Run it
 
-You need Docker Desktop. Commands are for PowerShell, from the repo root.
+You need Docker Desktop, [uv](https://docs.astral.sh/uv/) (it installs Python 3.12) and, for the dashboard,
+Node.js. Commands are for PowerShell, from the repo root.
 
-1. Create your settings file, then change the password inside it and set a webhook secret of at least 32
-   characters:
+1. Create your settings file, then set a database password and a webhook secret of at least 32 characters:
 
    ```powershell
    Copy-Item .env.example .env
    ```
 
-2. Start the API, worker and Postgres:
+2. Start Postgres, the API and the worker, then create the tables:
 
    ```powershell
-   docker compose up --build
-   ```
-
-3. Create the tables:
-
-   ```powershell
+   docker compose up --build -d --wait
    cd backend
    uv run python scripts/migrate.py upgrade head
    ```
 
-4. Open http://localhost:8000/healthz. You should see `{"status":"ok"}`.
+3. Open http://localhost:8000/healthz (you should see `{"status":"ok"}`) and http://localhost:8000/docs (every
+   endpoint).
+
+4. The dashboard:
+
+   ```powershell
+   cd frontend
+   npm install
+   npm run dev
+   ```
+
+   Open http://localhost:5173. Logging in needs the GitHub App set up (below).
+
+Without a GitHub App and an Anthropic key the stack still runs: webhooks are saved, and the worker skips the
+review and says why in its log (`docker compose logs worker`).
 
 Postgres saves the password the first time it starts. If you change it in `.env` later, run
 `docker compose down -v` first. **This deletes the local database.**
 
-To try the webhook without GitHub, send a signed fake one:
+To try the webhook without GitHub, send a signed fake one: `cd backend; uv run python scripts/send_fake_webhook.py`.
 
-```powershell
-cd backend
-uv run python scripts/send_fake_webhook.py
-```
+## Connect it to GitHub
+
+Registering the App, the private key, the tunnel for local webhooks, the dashboard login and what to expect are
+in [docs/github-app-setup.md](docs/github-app-setup.md).
 
 ## Settings
 
@@ -95,32 +109,78 @@ All settings come from `.env` (see `.env.example`). Never commit `.env`.
 | Name | Meaning |
 |---|---|
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | The local database |
-| `GITHUB_WEBHOOK_SECRET` | Shared secret GitHub signs webhooks with (at least 32 characters) |
-| `GITHUB_APP_CLIENT_ID` | The GitHub App's Client ID. Optional until you connect a real App |
-| `GITHUB_PRIVATE_KEY_FILE` | Path to the App's `.pem` key, kept **outside** the repo. Set together with the Client ID |
-| `GITHUB_POST_TEST_COMMENT` | `true` makes the worker post a test comment. Leave it `false` normally |
+| `GITHUB_WEBHOOK_SECRET` | Secret GitHub signs webhooks with (at least 32 characters) |
+| `GITHUB_APP_CLIENT_ID` | The GitHub App's Client ID |
+| `GITHUB_PRIVATE_KEY_FILE` | Path to the App's `.pem` key, kept **outside** the repo; set together with the Client ID |
+| `GITHUB_APP_CLIENT_SECRET` | For "Log in with GitHub" in the dashboard (API only) |
+| `PUBLIC_BASE_URL`, `FRONTEND_ORIGIN` | Where the API and the dashboard live; the only address allowed to send changes to the API |
+| `ADMIN_GITHUB_LOGINS` | GitHub logins (comma separated) who may use the operator page |
+| `ANTHROPIC_API_KEY` | The model's key (worker only). Without it reviews are skipped |
+| `REVIEW_MODEL` | Which model writes reviews; default `claude-haiku-5-5` |
+
+Review limits (`REVIEW_MAX_CHUNKS`, `REVIEW_MAX_CHUNK_CHARS`, `REVIEW_MAX_FINDINGS`, `REVIEW_MIN_SEVERITY`) have
+defaults in `backend/app/core/config.py`.
 
 ## Run the checks
 
-You need [uv](https://docs.astral.sh/uv/). It installs Python 3.12 for you. The tests need a Postgres whose name
-ends in `_test` (see `TEST_DATABASE_URL`); CI starts one and fails if any test is skipped.
+The backend tests run against a real Postgres (a database whose name ends in `_test`; the compose one works).
 
 ```powershell
+docker compose up -d --wait postgres
 cd backend
 uv sync
-uv run pytest
+uv run pytest --cov          # 651 tests, 98.6% coverage; CI fails below 95%
 uv run ruff check .
 uv run ruff format --check .
+
+cd ../frontend
+npm run typecheck
+npm run coverage             # 149 tests, 97% statements; CI fails below 90%
+npm run build
 ```
+
+CI runs the same checks and also fails if any backend test is skipped.
+
+**Measure the reviewer** (needs an Anthropic key, costs money, asks first): `backend/scripts/run_eval.py` scores the
+model on 26 labeled pull requests; see [eval/README.md](eval/README.md). **Load test**: `backend/scripts/load_test.py`.
+Both, with the numbers measured so far and their limits, are in [docs/quality.md](docs/quality.md).
+
+## Project layout
+
+| Folder | Contents |
+|---|---|
+| `backend/app/api` | HTTP routes: webhook, login, installations, reviews, usage, operator tools |
+| `backend/app/core` | Settings, the signature check, sessions and request checks |
+| `backend/app/db` | Tables, sessions and Alembic migrations |
+| `backend/app/queue` | Job queue: enqueue, claim, retry, heartbeat |
+| `backend/app/services` | Review engine, GitHub login and client, diff handling, tenants, cost |
+| `backend/app/llm` | The model interface, the Claude adapter, the prompt |
+| `backend/app/evals` | Scoring for the eval |
+| `backend/app/workers` | The worker loop and job handlers |
+| `backend/scripts` | Migrations, fake webhook, eval and load test commands |
+| `backend/tests` | Tests that run against a real Postgres |
+| `frontend` | The dashboard (React, TypeScript, Vite) |
+| `eval` | The labeled pull requests |
+| `docs` | Blueprint, progress notes, GitHub App guide, quality report |
+| `deploy` | Placeholder for the optional private key secret |
 
 ## Security rules
 
-- The webhook secret, the private key and `.env` are never committed. `.gitignore` blocks `.env`, `*.pem` and
-  `*.key`.
-- The private key is mounted into the worker only, as a read-only Docker secret.
-- Tokens and keys never appear in logs or error messages.
+- The webhook secret, the private key, the client secret, the Anthropic key and `.env` are never committed.
+  `.gitignore` blocks `.env`, `*.pem` and `*.key`.
+- The private key and the Anthropic key are given to the worker only; the API container never sees them.
+- The GitHub token used during login is thrown away at once; only a random session token is kept, as a hash.
+- Every request that changes something must come from the dashboard's own address, and every query of tenant data
+  starts from the person's installations: someone else's data answers "not found".
+- Tokens and keys never appear in logs or error messages. Text from the model is shown and posted as text, with
+  `@mentions` and HTML comments neutralised.
 - The only thing the bot posts to GitHub is a review of type `COMMENT`.
 
-## Connect it to GitHub
+## Known limits
 
-See [docs/github-app-setup.md](docs/github-app-setup.md).
+- Never run against the real GitHub App, model or login (see Status).
+- Local only: there is no deploy setup yet (Phase 8).
+- Organisation installations have no "owner" role (GitHub does not say who administers an organisation), so their
+  settings are changed by an operator.
+- The review page has no diff; it links to the pull request on GitHub, where the comments sit next to the code.
+- More in the "Notes" sections of [docs/progress.md](docs/progress.md).
