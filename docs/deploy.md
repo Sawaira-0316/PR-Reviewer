@@ -34,8 +34,14 @@ ticket), and lock it down:
 ```bash
 scp E:/secrets/pr-reviewer-app.pem you@server:/tmp/github-app.pem       # from your computer
 sudo mkdir -p /etc/pr-reviewer && sudo mv /tmp/github-app.pem /etc/pr-reviewer/github-app.pem
-sudo chmod 600 /etc/pr-reviewer/github-app.pem
+sudo chown 10001:10001 /etc/pr-reviewer/github-app.pem    # 10001 is the user the worker runs as
+sudo chmod 400 /etc/pr-reviewer/github-app.pem            # and nobody else can read it
 ```
+
+The owner matters. On Linux Docker hands the file to the container with the owner it has on the server. If you
+use `chmod 600` with your own user as owner, the worker cannot read it and stops with
+`github_app_not_usable ... PermissionError` (this is exactly what the first run of the smoke test in CI found).
+The copy on your own computer stays as it is.
 
 ## 2. Settings
 
@@ -173,4 +179,5 @@ login through the proxy, a real review, memory needs, and the live feed through 
 - [ ] A test pull request gets a review, and its cost shows on the Usage page
 - [ ] Your Anthropic spending limit is set
 - [ ] A backup exists, has been copied off the server, and has been restored once on a spare machine
-- [ ] `.env.prod` and the key are readable by you only (`ls -l`)
+- [ ] `.env.prod` is readable by you only, and the key file belongs to 10001 with mode 400 (`ls -l`)
+- [ ] The worker log shows `worker_started` and not `github_app_not_usable` (`docker compose ... logs worker`)

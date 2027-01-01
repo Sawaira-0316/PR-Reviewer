@@ -129,7 +129,7 @@ commit again does nothing: one review per commit.
 | Delivery shows 500 | The database is behind the code. Run `uv run --directory backend python scripts/migrate.py upgrade head` |
 | Delivery shows a connection error | The tunnel stopped or got a new address. Update the Webhook URL in the App settings |
 | `github_app_not_usable` in the worker log | The key file path is wrong or the file is not the App's private key |
-| `github_app_not_usable` with `PermissionError` | The worker runs as a normal user and cannot read the key file. Check the file's permissions and that the path in `.env` is the host path |
+| `github_app_not_usable` with `PermissionError` | The worker runs as a normal user (number 10001) and cannot read the key file. On Windows or Mac, check that the path in `.env` is the host path. On Linux the file must belong to 10001 with mode 400 (`sudo chown 10001:10001 key.pem && sudo chmod 400 key.pem`) |
 | `HTTP 401` or `Bad credentials` from GitHub | Wrong Client ID, or the key does not belong to this App |
 | `HTTP 404` on the installation token | The App is not installed on the account or repository |
 | `Resource not accessible by integration` | Pull requests permission is missing. After changing a permission, GitHub asks the account owner to accept it on the installation page |

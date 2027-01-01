@@ -99,7 +99,12 @@ makes up, as its own Compose project, and checks it from the outside through the
 port, the `Server` header back, no Content-Security-Policy, the Anthropic key given to the API) it reported exactly
 those five as FAIL and exited with 1; the other 36 checks still passed.
 
-The first run of the script also found two real mistakes in the setup that were then fixed: a `Caddyfile` line
+The first run of the script on a Linux machine (CI) found a real deployment mistake that no Windows test could show: the
+private key, with the `chmod 600` the guide recommended, could not be read by the worker's user inside the container
+(`github_app_not_usable ... PermissionError`), so the worker would not start on a real server. The container's user now
+has a fixed number (10001) and the guide tells you to give the key to that user (mode 400).
+
+The first run of the script on the laptop also found two real mistakes in the setup that were then fixed: a `Caddyfile` line
 Caddy rejected (so the entrance crashed in a loop, which `--wait` did not notice until a healthcheck was added), and
 two helper functions of the script itself that failed for the wrong reason.
 

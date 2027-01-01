@@ -18,6 +18,16 @@ FAILED=0
 winpath() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }  # Docker on Windows wants C:/... paths
 
 openssl genrsa -traditional -out "$WORK/key.pem" 2048 2>/dev/null || openssl genrsa -out "$WORK/key.pem" 2048 2>/dev/null
+# Prepare the key as on a real server: it belongs to the user the worker runs as (10001), nobody else can read it.
+# (Only on Linux: Docker Desktop on Windows and Mac does not pass file owners through.)
+if [ "$(uname -s)" = Linux ]; then
+  if sudo -n chown 10001:10001 "$WORK/key.pem" 2>/dev/null; then
+    chmod 400 "$WORK/key.pem"
+  else
+    echo "note: no sudo here, so the throwaway key is made readable by everyone instead"
+    chmod 644 "$WORK/key.pem"
+  fi
+fi
 cat > "$WORK/smoke.env" <<ENV
 SITE_ADDRESS=:80
 PUBLIC_BASE_URL=$B
@@ -63,6 +73,11 @@ echo "Building and starting the stack ($PROJECT)..."
 if ! "${C[@]}" up -d --build --wait; then
   echo "FAIL  the stack did not come up"; "${C[@]}" logs --tail 40; exit 1
 fi
+
+echo "--- the worker"
+WLOG="$("${C[@]}" logs worker 2>&1)"
+has "the worker started" "worker_started" "$WLOG"
+lacks "the worker can use the private key" "github_app_not_usable" "$WLOG"
 
 echo "--- dashboard"
 check "GET / is 200" 200 "$(code $B/)"
@@ -137,5 +152,11 @@ gunzip -c "$DUMP" | "${C[@]}" exec -T postgres sh -c 'psql -q -U "$POSTGRES_USER
 check "the backup restores into an empty database with the same data" "$BEFORE" "$(count restore_test)"
 
 echo
-if [ "$FAILED" = 0 ]; then echo "SMOKE TEST PASSED"; else echo "SMOKE TEST FAILED"; fi
+if [ "$FAILED" = 0 ]; then
+  echo "SMOKE TEST PASSED"
+else
+  echo "SMOKE TEST FAILED. The last lines of every container:"
+  "${C[@]}" logs --tail 60 2>&1
+  echo "SMOKE TEST FAILED"
+fi
 exit "$FAILED"

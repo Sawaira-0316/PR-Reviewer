@@ -88,7 +88,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set it in .env.prod}
       REVIEW_MODEL: ${REVIEW_MODEL:-claude-haiku-5-5}
     secrets:
-      - github_app_key
+      - github_app_key # on Linux the file must belong to uid 10001 (the worker's user) with mode 400
     # A review can take a minute. On "stop" the worker finishes the job it is on.
     stop_grace_period: 120s
 
