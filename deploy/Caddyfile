@@ -1,0 +1,44 @@
+# The one public entrance. SITE_ADDRESS is the domain name in production (Caddy then gets a free
+# HTTPS certificate by itself), or ":80" for a test on your own computer.
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# Only this site's own scripts run. Images may also come from GitHub's avatar server.
+		# Inline styles are allowed because the page sets a few widths (the usage bars).
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+
+	# The API, the webhook and the health checks go to the API container. flush_interval -1 sends
+	# each piece of the live feed (Server-Sent Events) at once instead of collecting it.
+	handle /api/* {
+		reverse_proxy api:8000 {
+			flush_interval -1
+		}
+	}
+	handle /webhooks/* {
+		reverse_proxy api:8000
+	}
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy api:8000
+	}
+
+	# Everything else is the dashboard. Its files have a fingerprint in their name, so they can be kept
+	# for a year; index.html must be fetched fresh so that a new version is noticed.
+	handle {
+		root * /srv
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /assets/*
+		header @pages Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

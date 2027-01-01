@@ -1,0 +1,10 @@
+# Only what the web image needs. Everything else (.env, keys, the backend) stays out of the build.
+*
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src
+!deploy/Caddyfile
+**/node_modules
