@@ -120,6 +120,21 @@ README.md
 - Architecture diagram, ADRs for key decisions (why a Postgres queue, why idempotency key, why SSE).
 - Demo video (about 2 minutes).
 
+### Where the project stands against this list (2027-01-01)
+
+| Item | State |
+|---|---|
+| Live URL | Not done: needs a server and a domain (docs/deploy.md) |
+| Public demo repo where anyone can open a pull request | Not done: needs the live system (docs/demo-script.md) |
+| CI green with tests; coverage reported | Done: 670 backend and 149 frontend tests, 99% and 97% coverage, gated in CI |
+| Review latency p50/p95 | Not measured: needs a live run with a model |
+| Cost per pull request | Not measured: needs a live run (the price table and the ledger exist) |
+| Webhook throughput under load | Measured on one laptop: 55 to 116 requests/s (docs/quality.md) |
+| Eval precision/recall on the labeled set | Not measured: harness and 26 cases exist, no run yet |
+| Architecture diagram | Done (docs/architecture.svg) |
+| ADRs: Postgres queue, idempotency key, SSE | Done, plus four more (docs/adr/) |
+| Demo video (about 2 minutes) | Not done: script is ready |
+
 ## 10. Deferred to the AI-engineering project
 
 RAG over the repository, multi-agent graph, feedback-driven memory, LLM-as-judge evals, tracing and guardrails.

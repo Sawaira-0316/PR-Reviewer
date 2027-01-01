@@ -19,7 +19,7 @@ login with GitHub that shows each person only their own accounts.
 | 5 | Login with GitHub, tenant-scoped API, live feed | On `main` | **Not yet** |
 | 6 | Dashboard (React) | On `main` | **Not yet** |
 | 7 | Quality: coverage gates, eval set, load test | On `main` | Load test yes; eval **not yet** |
-| 8 | Deploy, demo | Not started | - |
+| 8 | Deploy setup, diagram, decisions, demo script | On `main`, tested on one laptop | **Not on a real server**; demo not recorded |
 
 "Not yet" means the code is tested against fakes (a fake GitHub, a fake model, a fake API) and has never run
 against the real GitHub App, the real model or a real browser login. **There is no measured review quality yet**,
@@ -29,14 +29,10 @@ because that needs one run with an Anthropic key. Details and the open items are
 
 ## How it works
 
-```
-GitHub ──webhook──▶ API (FastAPI) ──▶ Postgres ◀── Worker ──▶ GitHub (read files, post review)
-                    verify signature   events,     takes one      │
-                    save event + job   jobs,       job at a       └──▶ Claude (find problems)
-                    in one transaction reviews,    time
-                                       findings
-Browser ──▶ Dashboard (React) ──▶ API /api/v1  (login cookie, scoped to your installations)
-```
+![Architecture: GitHub sends a signed webhook through Caddy to the API, which saves the event and a job in Postgres; a worker takes the job, reads the pull request from GitHub, asks Claude for problems and posts one review; the dashboard reaches the API through the same entrance](docs/architecture.svg)
+
+Why it is built this way (Postgres as the queue, one review per commit, live updates, login and sessions, treating
+the model's answer as untrusted, tenants, one-server deploy) is in [docs/adr/](docs/adr/README.md).
 
 1. GitHub sends a `pull_request` webhook to `POST /webhooks/github`. The API checks the HMAC-SHA256 signature on
    the raw body, rejects replays (same delivery id or same body), and saves the event and its job in one
@@ -68,12 +64,10 @@ Node.js. Commands are for PowerShell, from the repo root.
    Copy-Item .env.example .env
    ```
 
-2. Start Postgres, the API and the worker, then create the tables:
+2. Start Postgres, the API and the worker. A `migrate` service creates or updates the tables first:
 
    ```powershell
    docker compose up --build -d --wait
-   cd backend
-   uv run python scripts/migrate.py upgrade head
    ```
 
 3. Open http://localhost:8000/healthz (you should see `{"status":"ok"}`) and http://localhost:8000/docs (every
@@ -102,6 +96,15 @@ To try the webhook without GitHub, send a signed fake one: `cd backend; uv run p
 Registering the App, the private key, the tunnel for local webhooks, the dashboard login and what to expect are
 in [docs/github-app-setup.md](docs/github-app-setup.md).
 
+## Put it on a server
+
+`deploy/` holds a production setup for **one server**: Docker Compose, Caddy as the only public entrance (automatic
+HTTPS, the dashboard files, a proxy to the API), migrations before start, `/readyz`, log rotation, and a backup
+script. The steps are in [docs/deploy.md](docs/deploy.md), which also lists what is protected and what is not.
+
+`deploy/smoke_test.sh` builds that stack with throwaway secrets and checks it from the outside (CI runs it as
+`deploy-smoke`). **It has never been run on a real server, domain or certificate.**
+
 ## Settings
 
 All settings come from `.env` (see `.env.example`). Never commit `.env`.
@@ -116,6 +119,7 @@ All settings come from `.env` (see `.env.example`). Never commit `.env`.
 | `PUBLIC_BASE_URL`, `FRONTEND_ORIGIN` | Where the API and the dashboard live; the only address allowed to send changes to the API |
 | `ADMIN_GITHUB_LOGINS` | GitHub logins (comma separated) who may use the operator page |
 | `ANTHROPIC_API_KEY` | The model's key (worker only). Without it reviews are skipped |
+| `ENABLE_DOCS` | `false` switches off the interactive API pages (`/docs`); the production setup does this |
 | `REVIEW_MODEL` | Which model writes reviews; default `claude-haiku-5-5` |
 
 Review limits (`REVIEW_MAX_CHUNKS`, `REVIEW_MAX_CHUNK_CHARS`, `REVIEW_MAX_FINDINGS`, `REVIEW_MIN_SEVERITY`) have
@@ -129,7 +133,7 @@ The backend tests run against a real Postgres (a database whose name ends in `_t
 docker compose up -d --wait postgres
 cd backend
 uv sync
-uv run pytest --cov          # 651 tests, 98.6% coverage; CI fails below 95%
+uv run pytest --cov          # 670 tests, 99% coverage; CI fails below 95%
 uv run ruff check .
 uv run ruff format --check .
 
@@ -161,8 +165,8 @@ Both, with the numbers measured so far and their limits, are in [docs/quality.md
 | `backend/tests` | Tests that run against a real Postgres |
 | `frontend` | The dashboard (React, TypeScript, Vite) |
 | `eval` | The labeled pull requests |
-| `docs` | Blueprint, progress notes, GitHub App guide, quality report |
-| `deploy` | Placeholder for the optional private key secret |
+| `docs` | Blueprint, progress notes, GitHub App guide, deploy guide, quality report, decisions (`adr/`), diagram, demo script |
+| `deploy` | Production compose file, Caddy setup, web image, settings template, backup and smoke test scripts |
 
 ## Security rules
 
@@ -179,7 +183,9 @@ Both, with the numbers measured so far and their limits, are in [docs/quality.md
 ## Known limits
 
 - Never run against the real GitHub App, model or login (see Status).
-- Local only: there is no deploy setup yet (Phase 8).
+- The deploy setup is untested on a real server (see "Put it on a server"). There is no live URL, no demo
+  repository and no demo video yet (`docs/demo-script.md` is the plan).
+- Not in the setup: monitoring and alerts, rate limiting, intrusion protection, off-server backups.
 - Organisation installations have no "owner" role (GitHub does not say who administers an organisation), so their
   settings are changed by an operator.
 - The review page has no diff; it links to the pull request on GitHub, where the comments sit next to the code.
