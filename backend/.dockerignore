@@ -4,6 +4,7 @@
 !pyproject.toml
 !uv.lock
 !app
+!alembic.ini
 **/__pycache__
 **/.env*
 **/*.pem

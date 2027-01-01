@@ -11,6 +11,9 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev
 
 COPY app ./app
+# The migration tool and its settings: the "migrate" service runs them before the app starts, and
+# /readyz asks them which version the code expects.
+COPY alembic.ini ./alembic.ini
 
 # Run as an ordinary user, so a break-in does not get root inside the container.
 RUN useradd --no-create-home appuser
