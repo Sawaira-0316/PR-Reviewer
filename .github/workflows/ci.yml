@@ -75,6 +75,11 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build ./backend
+      # The development compose file has required settings; give it throwaway ones so it can be checked.
+      - name: Check the development compose file
+        run: |
+          printf 'POSTGRES_USER=u\nPOSTGRES_PASSWORD=p\nPOSTGRES_DB=d\nGITHUB_WEBHOOK_SECRET=%s\n' "$(printf 'x%.0s' {1..40})" > /tmp/ci.env
+          docker compose --env-file /tmp/ci.env config --quiet
 
   frontend:
     runs-on: ubuntu-latest
@@ -90,3 +95,15 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD/frontend":/app -w /app node:24-slim \
             sh -c "npm ci && npm run typecheck && npm run coverage && npm run build"
+
+  # Builds the production stack with throwaway secrets and checks it from the outside: the dashboard, the
+  # proxy, the API, a signed webhook and its job, the headers, who can see which secret, a database outage,
+  # and a backup that is restored. It uses plain HTTP, so it does not test getting a real HTTPS certificate.
+  deploy-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash deploy/smoke_test.sh

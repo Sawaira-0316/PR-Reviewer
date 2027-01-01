@@ -1,0 +1,6 @@
+# Files that run on Linux (in containers, on the server, in CI) must keep Unix line endings, even when
+# they are checked out on Windows. A shell script with Windows line endings fails with "\r: command not found".
+*.sh text eol=lf
+deploy/Caddyfile text eol=lf
+*.Dockerfile text eol=lf
+Dockerfile text eol=lf

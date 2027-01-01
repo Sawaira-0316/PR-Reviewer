@@ -13,7 +13,7 @@ A phase is finished only when the developer says "Phase N done".
 | 5 | Auth and tenant API | Code complete, not merged | Live test: log in with the real App (callback URL and client secret), see the notes below. Then "Phase 5 done" |
 | 6 | Frontend pages | Code complete, not merged | Try it in a browser with the real login (needs the Callback URL and client secret), then "Phase 6 done" |
 | 7 | Quality: more tests, eval set, load test | Code complete, not merged | A live eval run with an Anthropic key gives the first quality numbers; then "Phase 7 done" |
-| 8 | Deploy, README, demo | Not started | Run migrations before starting the app, readiness check, shutdown grace period |
+| 8 | Deploy, README, demo | Code complete, not merged | A real server, a domain and a real deploy (yours to do, see docs/deploy.md); the demo (docs/demo-script.md); the live test of phases 3 to 7 |
 
 ## Phase 0 checklist
 
@@ -121,6 +121,20 @@ A phase is finished only when the developer says "Phase N done".
 - [ ] Live eval run with a real model (needs an Anthropic key) and a committed baseline and thresholds
 - [ ] Developer says "Phase 7 done", then merge into main
 
+## Phase 8 checklist
+
+- [x] `/readyz`: ready only when the database answers and is at the migration version the code needs (answers never leak details)
+- [x] A `migrate` service runs before the API and the worker (development and production compose files)
+- [x] Worker stops gracefully (`stop_grace_period`), API pages (`/docs`) can be switched off (`ENABLE_DOCS`)
+- [x] Production stack in `deploy/`: Caddy entrance with HTTPS, security headers and the dashboard files; no published database or API port; log rotation; restart policy
+- [x] `deploy/smoke_test.sh`: builds that stack with throwaway secrets and checks it from the outside (runs in CI as `deploy-smoke`)
+- [x] `deploy/backup.sh`, and a restore that was tried
+- [x] Architecture diagram (`docs/architecture.svg`), 7 ADRs (`docs/adr/`), deploy guide (`docs/deploy.md`), demo script (`docs/demo-script.md`), README
+- [ ] Deploy to a real server with a real domain (needs a server, a domain and the GitHub App pointed at it)
+- [ ] The public demo repository, and the demo video or GIF (need the live system)
+- [ ] Live test of phases 3 to 7, then the numbers the blueprint asks for: review latency, cost per pull request, eval precision and recall
+- [ ] Developer says "Phase 8 done"
+
 ## Changes to the plan
 
 - GitHub App registration and the tunnel move from Phase 0 to just before Phase 3.
@@ -149,8 +163,8 @@ Weak spots seen during Phase 2 and left alone on purpose.
 | 3 | A job whose type is unknown is retried like any failure and is dead after 5 attempts. | Small fix, any time |
 | 4 | There is no way to look at dead jobs or run them again, apart from the `status` column in the database. | Phase 5: admin endpoints |
 | 5 | A worker's id is `hostname-pid`, which stays the same when its container restarts. A random part per start would be safer. | Small fix, any time |
-| 6 | `docker stop` in the middle of a job: after 10 seconds Docker kills the worker. The job is not lost, rescue takes it back after 2 minutes, but it is late. | Phase 8: `stop_grace_period` |
-| 7 | The app starts quietly when the database is behind the code, then answers every request with a 500 (this happened in the Phase 2 live test). | Phase 8: run `alembic upgrade head` before starting, and make `/readyz` check the migration version |
+| 6 | `docker stop` in the middle of a job: after 10 seconds Docker kills the worker. The job is not lost, rescue takes it back after 2 minutes, but it is late. | Done in Phase 8: `stop_grace_period: 120s` on the worker |
+| 7 | The app starts quietly when the database is behind the code, then answers every request with a 500 (this happened in the Phase 2 live test). | Done in Phase 8: a `migrate` service runs `alembic upgrade head` first, and `/readyz` says "not ready" when the version is wrong |
 
 ## Notes from Phase 3
 
@@ -206,3 +220,13 @@ Weak spots seen during Phase 2 and left alone on purpose.
 - **Possible follow-ups from the load test**: a bulk insert for the queue, a bigger connection pool, and finding out where the time goes in a webhook request (the handler takes about 10 ms of work per request on this machine).
 - **Mutation checks are manual.** An automated tool (for example `mutmut`) would run them in CI; it was not added because a run takes many minutes on this machine.
 - **No dependency vulnerability scan in CI** (`npm audit`, `pip-audit`); advisories appear without any code change, so a blocking check would fail builds at random. A scheduled, non-blocking report would suit better.
+
+## Notes from Phase 8
+
+- **The deploy setup has never run on a real server.** It was tested as a separate Compose project on one laptop, on plain HTTP. Getting a real HTTPS certificate, GitHub's real webhooks through the proxy, a real login through the proxy and the live feed through Caddy were not tested.
+- **Hosting was decided as one server with Docker Compose** (ADR 0007), not AWS services. The blueprint left the choice open.
+- **Development now runs the migrations for you** (`docker compose up`): the manual `migrate.py` step is no longer needed, only for a database outside Docker.
+- **No monitoring or alerting**, no rate limiting or firewall rules in the app, no vulnerability scan of the images. See "What is protected, and what is not" in docs/deploy.md.
+- **Backups stay on the server** unless copied away; the script does not do that.
+- **Memory needs were not measured.**
+- **The demo and the public demo repository need the live system**, so they are a checklist (docs/demo-script.md), not done.

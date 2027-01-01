@@ -58,11 +58,14 @@ source = ["app"]
 branch = true
 # SQLAlchemy's async code runs inside greenlets; without this, lines that run there are not counted.
 concurrency = ["greenlet", "thread"]
+# Alembic writes the migration files. They run for real in the smoke test and in every test database setup.
+omit = ["app/db/migrations/**"]
 
 [tool.coverage.report]
 show_missing = true
-# CI fails below this. Measured: 98% (2026-12-26). The margin lets a small change land without a fight,
+# CI fails below this. Measured: 99% (2027-01-01). The margin lets a small change land without a fight,
 # but a feature added without tests will trip it.
 fail_under = 95
 skip_covered = true
 exclude_also = ["if __name__ == .__main__.:"]
+omit = ["app/db/migrations/**"]

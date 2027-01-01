@@ -6,11 +6,12 @@ Everything here was measured, not estimated, except where a line says "not measu
 
 | | Tests | Coverage | CI fails below |
 |---|---|---|---|
-| Backend (pytest, real Postgres, branch coverage) | 651 | 98.6% | 95% |
+| Backend (pytest, real Postgres, branch coverage) | 670 | 99% | 95% |
 | Frontend (Vitest, fake API) | 149 | 97% statements, 94% branches | 90% statements, 85% branches |
 
 - Backend coverage needs `concurrency = ["greenlet", "thread"]` (in `pyproject.toml`). Without it SQLAlchemy's
-  async code is not counted and the report shows a false 93%.
+  async code is not counted and the report shows a false 93%. The files Alembic generates (`app/db/migrations`) are
+  left out of the count; the smoke test and every test database setup run them for real.
 - CI also fails if any backend test is skipped (a skipped test would hide untested code behind a green check).
 - Coverage says which lines ran, not that the tests would notice a bug. For that, every feature of Phases 4 to 7 was
   checked by hand with **mutation checks**: break the code on purpose (flip a condition, remove a check) and confirm a
@@ -71,6 +72,44 @@ What this says, and what it does not:
 
 **Not measured:** the live feed (SSE) with many pages open, the dashboard under load, database growth over time, a long
 soak test, and anything on production hardware.
+
+## Deploy smoke test (2027-01-01)
+
+`bash deploy/smoke_test.sh` builds the production stack (`deploy/docker-compose.prod.yml`) with a key and secrets it
+makes up, as its own Compose project, and checks it from the outside through the Caddy entrance. It also runs in CI
+(`deploy-smoke`). **41 checks, all passed** on the laptop:
+
+- The dashboard and a deep link are served; assets are cached for a year, `index.html` never; gzip works.
+- Security headers are present (Content-Security-Policy, HSTS, X-Frame-Options, nosniff, Referrer-Policy) and the
+  `Server` header is gone.
+- `/api` reaches the API (401 without a login), `/healthz` and `/readyz` answer 200, and `/docs` is off.
+- A change without the dashboard's `Origin` is refused (403), one with it works (204); another website gets no CORS
+  permission; the live feed needs a login.
+- An unsigned webhook is refused (401), a signed one is queued, the same body again is a duplicate, and the worker
+  takes the job.
+- The API runs as a normal user and has no secret files and no Anthropic key; the worker has both; only the entrance
+  publishes ports (not the API, the worker or the database).
+- With Postgres stopped, `/readyz` is 503 while `/healthz` stays 200, and `/readyz` recovers by itself when Postgres
+  comes back.
+- A backup is made and restored into an empty database with the same rows and the same migration version. The
+  procedure in `docs/deploy.md` (stop writers, drop, create, load, start) was also tried on the running database.
+- Stopping an idle worker took 6 seconds and logged `worker_stopped`.
+
+**Does the script catch mistakes?** Yes: with five mistakes put in on purpose (API pages on, a published database
+port, the `Server` header back, no Content-Security-Policy, the Anthropic key given to the API) it reported exactly
+those five as FAIL and exited with 1; the other 36 checks still passed.
+
+The first run of the script on a Linux machine (CI) found a real deployment mistake that no Windows test could show: the
+private key, with the `chmod 600` the guide recommended, could not be read by the worker's user inside the container
+(`github_app_not_usable ... PermissionError`), so the worker would not start on a real server. The container's user now
+has a fixed number (10001) and the guide tells you to give the key to that user (mode 400).
+
+The first run of the script on the laptop also found two real mistakes in the setup that were then fixed: a `Caddyfile` line
+Caddy rejected (so the entrance crashed in a loop, which `--wait` did not notice until a healthcheck was added), and
+two helper functions of the script itself that failed for the wrong reason.
+
+What it does **not** cover: a real domain, a real HTTPS certificate (it uses plain HTTP), GitHub's real webhooks,
+a real login, a real review, the live feed with a logged-in browser, and memory needs.
 
 ## Re-run it
 

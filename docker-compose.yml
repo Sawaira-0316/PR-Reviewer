@@ -12,8 +12,20 @@ x-backend: &backend
   depends_on:
     postgres:
       condition: service_healthy
+    # The tables are created (or brought up to date) before the API and the worker start.
+    migrate:
+      condition: service_completed_successfully
 
 services:
+  migrate:
+    build: ./backend
+    command: ["alembic", "-c", "alembic.ini", "upgrade", "head"]
+    environment: *environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     <<: *backend
     environment:
@@ -33,6 +45,9 @@ services:
 
   worker:
     <<: *backend
+    # A review can take a minute. On "stop" the worker finishes the job it is on; Docker would
+    # otherwise kill it after 10 seconds and the job would wait 2 minutes to be taken back.
+    stop_grace_period: 120s
     environment:
       <<: *environment
       # Only the worker talks to the model, so only the worker gets the key. Optional: without
