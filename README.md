@@ -1,5 +1,7 @@
 # AI PR Reviewer
 
+[![CI](https://github.com/Sawaira-0316/PR-Reviewer/actions/workflows/ci.yml/badge.svg)](https://github.com/Sawaira-0316/PR-Reviewer/actions/workflows/ci.yml)
+
 A GitHub App that reviews pull requests with an LLM. When a pull request is opened or updated, it reads the
 changed files, asks a Claude model for problems, and posts **one review** on the pull request: a summary and
 inline comments. It only comments and suggests. It never edits code, approves or merges anything.
@@ -26,6 +28,21 @@ against the real GitHub App, the real model or a real browser login. **There is 
 because that needs one run with an Anthropic key. Details and the open items are in
 [docs/progress.md](docs/progress.md); the full plan is in
 [docs/pr-reviewer-v1-blueprint.md](docs/pr-reviewer-v1-blueprint.md).
+
+## Screenshots
+
+These are real screenshots of the dashboard talking to the real API, but **the rows are made-up sample data**
+in a throwaway database (users `demo-user` and `acme-demo`, invented pull requests and costs). They are not
+reviews of real pull requests. The dashboard has not yet been run against a real GitHub App login and a real
+Claude model (see Status).
+
+| Reviews (live list) | One review with findings and votes |
+|---|---|
+| ![Reviews list](docs/screenshots/reviews.png) | ![Review detail](docs/screenshots/review-detail.png) |
+
+| Repositories and monthly limit | Usage and cost | Operator tools |
+|---|---|---|
+| ![Repositories](docs/screenshots/repositories.png) | ![Usage](docs/screenshots/usage.png) | ![Admin](docs/screenshots/admin.png) |
 
 ## How it works
 
