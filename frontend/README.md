@@ -16,6 +16,7 @@ npm run dev
 
 Open http://localhost:5173. In development, Vite sends everything under `/api` to the API on port 8000,
 so the browser sees one site and the login cookie works.
+To point it at another API (for example a test one), set `API_URL` first: `API_URL=http://localhost:8011 npm run dev`.
 
 ## Checks
 

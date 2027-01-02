@@ -82,7 +82,7 @@ export function Usage() {
       {daily.error && <ErrorBox error={daily.error} onRetry={() => void daily.refetch()} />}
       {daily.data && (
         <>
-          <Chart title="Cost per day (USD)" rows={daily.data} valueOf={(r) => Number(r.cost_usd)} />
+          <Chart title="Cost per day (USD)" rows={daily.data} valueOf={(r) => Number(r.cost_usd)} decimals />
           <Chart title="Reviews per day" rows={daily.data} valueOf={(r) => r.reviews} />
           <DailyTable rows={daily.data} />
         </>
@@ -111,10 +111,13 @@ function Chart({
   title,
   rows,
   valueOf,
+  decimals = false,
 }: {
   title: string;
   rows: DailyUsage[];
   valueOf: (row: DailyUsage) => number;
+  /** Costs are tiny fractions of a dollar, counts are whole numbers. */
+  decimals?: boolean;
 }) {
   const data = rows.map((row) => ({ date: row.date.slice(5), value: valueOf(row) }));
   return (
@@ -125,7 +128,7 @@ function Chart({
           <BarChart data={data}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-            <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+            <YAxis tick={{ fontSize: 11 }} allowDecimals={decimals} />
             <Tooltip />
             <Bar dataKey="value" fill="#334155" />
           </BarChart>
